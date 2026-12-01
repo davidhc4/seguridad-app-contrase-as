@@ -38,9 +38,9 @@ Al guardar desde Autocompletar, Seguridad usa como etiqueta visible el nombre de
 
 ## Actualizaciones y versiones
 
-Pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. La app no busca ni instala actualizaciones al abrirse.
+Pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. Android puede pedir permiso para que Seguridad solicite la instalación. La app no busca ni instala actualizaciones al abrirse.
 
-La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) también permite descargar el APK. La versión estable inicial está configurada como `v1.1.0` (`versionName` `1.1.0`, `versionCode` `2`), con el archivo `seguridad-v1.1.0.apk`. Consulta la página de Lanzamientos para ver si ya está publicada.
+La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) también permite descargar el APK firmado y su archivo `.sha256`. Tras descargar ambos archivos, puedes comprobar el resumen con `sha256sum -c seguridad-v1.1.0.apk.sha256`. La primera versión estable es `v1.1.0` (`versionCode` `2`). [Descargar el APK directo](https://github.com/davidhc4/seguridad-app-contrase-as/releases/download/v1.1.0/seguridad-v1.1.0.apk).
 
 Una actualización firmada con la misma clave y el mismo `applicationId` conserva la bóveda cifrada del dispositivo. La versión de depuración usa otra firma y Android no permite actualizarla directamente con el APK estable; Seguridad no migra datos entre firmas. Usa solo datos ficticios en la versión de depuración. Si necesitas conservar alguna clave de una instalación de prueba, recupérala manualmente antes de desinstalarla; no hay migración automática.
 
