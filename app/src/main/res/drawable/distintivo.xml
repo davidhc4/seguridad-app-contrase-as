@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android rendition of the shared MakerMark from Bolsillo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path android:pathData="M24,0 H76 A24,24 0,0 1,100 24 V76 A24,24 0,0 1,76 100 H24 A24,24 0,0 1,0 76 V24 A24,24 0,0 1,24 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="50" android:startY="0"
+                android:endX="50" android:endY="100"
+                android:startColor="#181A20" android:endColor="#0E0F13" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M24,2.25 H76 A21.75,21.75 0,0 1,97.75 24 V76 A21.75,21.75 0,0 1,76 97.75 H24 A21.75,21.75 0,0 1,2.25 76 V24 A21.75,21.75 0,0 1,24 2.25 Z"
+        android:strokeColor="#3A3F4B" android:strokeWidth="1.5" />
+    <path android:pathData="M32,27 H39 Q41,27 41,29 V71 Q41,73 39,73 H32 Q30,73 30,71 V29 Q30,27 32,27 Z"
+        android:fillColor="#F2F3F5" />
+    <path android:pathData="M47,32.5 A19,17.5 0,0 1,47 67.5"
+        android:strokeColor="#F2F3F5" android:strokeWidth="11" />
+</vector>

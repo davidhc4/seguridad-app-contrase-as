@@ -9,6 +9,9 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -35,11 +38,11 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String UPDATE_FRAGMENT_TAG = "release_update_worker";
     private static final int INSTALL_SETTINGS_REQUEST = 7702;
-    private final int ink = Color.rgb(27, 43, 40), muted = Color.rgb(111, 129, 122), green = Color.rgb(25, 106, 78),
-            paper = Color.rgb(246, 248, 244), line = Color.rgb(222, 230, 222);
+    private static final int SCREEN_NO_LOCK=0, SCREEN_LOCKED=1, SCREEN_VAULT=2, SCREEN_SETTINGS=3;
+    private ThemePalette palette;
     private Vault vault;
     private DeviceAuth deviceAuth;
-    private LinearLayout root, list;
+    private LinearLayout root, content, list;
     private EditText search;
     private boolean unlocked = false, authInProgress = false, lockOnResume = false;
     private String query = "";
@@ -53,9 +56,15 @@ public class MainActivity extends Activity {
     private String pendingInstallPath;
     private int lastUpdateState;
     private AlertDialog updateProgress;
+    private int screen = SCREEN_LOCKED;
+    private int settingsReturnScreen = SCREEN_LOCKED;
+    private TextView entryCount;
 
     @Override public void onCreate(Bundle state) {
+        palette = ThemePalette.load(this);
+        palette.applyTheme(this);
         super.onCreate(state);
+        palette.applyWindow(this);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         deviceAuth = new DeviceAuth(this);
@@ -79,6 +88,10 @@ public class MainActivity extends Activity {
         activityResumed = true;
         if (updateFragment == null) updateFragment = (UpdateFragment) getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
         if (updateFragment != null && !pendingInstallAfterSettings && !installerLaunched) updateFragment.dispatchPending();
+        if (screen == SCREEN_SETTINGS) {
+            if (!DeviceAuth.hasSecureLock(this)) unlocked = false;
+            return;
+        }
         if (!DeviceAuth.hasSecureLock(this)) { unlocked = false; showNoLock(); }
         else if (vault == null) { vault = new Vault(this); showLocked(); }
         else if (lockOnResume && !authInProgress) { lockOnResume = false; unlocked = false; showLocked(); }
@@ -124,24 +137,178 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override public void onBackPressed() {
+        if (screen == SCREEN_SETTINGS) {
+            if (settingsReturnScreen == SCREEN_VAULT && unlocked && DeviceAuth.hasSecureLock(this)) showVault();
+            else if (!DeviceAuth.hasSecureLock(this)) showNoLock();
+            else showLocked();
+            lockOnResume=false;
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private void showNoLock() {
+        screen = SCREEN_NO_LOCK;
         base();
-        root.setGravity(Gravity.CENTER);
-        TextView icon = label("🔒", 42, ink, true); icon.setGravity(Gravity.CENTER); root.addView(icon);
-        addSpace(root, 14); addText(root, "Protege tu dispositivo primero", 24, ink, true, Gravity.CENTER);
-        addText(root, "Seguridad necesita un PIN, patrón o contraseña de bloqueo de pantalla para guardar tus claves de forma segura.", 16, muted, false, Gravity.CENTER);
-        addSpace(root, 20); button(root, "Abrir ajustes de seguridad", green, () -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
-        addSpace(root, 12); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
+        root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
+        content.addView(brandHeader());
+        addSpace(content, dp(44));
+        View lock = iconBadge("lock");
+        content.addView(lock, new LinearLayout.LayoutParams(dp(62),dp(62)));
+        addSpace(content, dp(22));
+        addText(content, "Protege el acceso", 29, palette.text, true, Gravity.START);
+        addText(content, "Configura un bloqueo de pantalla para guardar y abrir tu bóveda.", 16, palette.muted, false, Gravity.START);
+        addSpace(content, dp(24));
+        LinearLayout secureCard = card();secureCard.setOrientation(LinearLayout.HORIZONTAL);secureCard.setGravity(Gravity.CENTER_VERTICAL);
+        secureCard.addView(iconBadge("shield"),new LinearLayout.LayoutParams(dp(46),dp(46)));
+        LinearLayout explanation=new LinearLayout(this); explanation.setOrientation(LinearLayout.VERTICAL);
+        addText(explanation,"Bloqueo del dispositivo",15,palette.text,true,Gravity.START);
+        addText(explanation,"PIN, patrón o contraseña",13,palette.muted,false,Gravity.START);
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(0,-2,1);ep.leftMargin=dp(14);secureCard.addView(explanation,ep);
+        content.addView(secureCard,new LinearLayout.LayoutParams(-1,-2));
+        addSpace(content, dp(18));
+        button(content, "Abrir ajustes de seguridad", palette.accent, () -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
+        LinearLayout.LayoutParams spacer=new LinearLayout.LayoutParams(1,0,1);root.addView(new View(this),spacer);
+        root.addView(navBar(SCREEN_NO_LOCK));
+    }
+
+    private void openSettings() {
+        settingsReturnScreen = screen;
+        showSettings();
+    }
+
+    private void showSettings() {
+        if(list!=null)list.removeAllViews();
+        query="";
+        screen = SCREEN_SETTINGS;
+        base();
+        SettingsPanel panel = new SettingsPanel(this, palette, new SettingsPanel.Listener() {
+            @Override public void onBack() {
+                if (settingsReturnScreen == SCREEN_VAULT && unlocked && DeviceAuth.hasSecureLock(MainActivity.this)) showVault();
+                else if (!DeviceAuth.hasSecureLock(MainActivity.this)) showNoLock();
+                else showLocked();
+                lockOnResume=false;
+            }
+            @Override public void onThemeChanged() {
+                palette = ThemePalette.load(MainActivity.this);
+                palette.applyTheme(MainActivity.this);
+                palette.applyWindow(MainActivity.this);
+                showSettings();
+            }
+            @Override public void onEnableAutofill() { enableAutofill(); }
+            @Override public void onCheckUpdates() { checkForUpdates(); }
+        });
+        root.addView(panel.create(), new LinearLayout.LayoutParams(-1,0,1));
+    }
+
+    private LinearLayout navBar(int selectedScreen) {
+        LinearLayout bar=row();bar.setGravity(Gravity.CENTER);bar.setPadding(dp(6),dp(6),dp(6),dp(6));
+        bar.setBackground(round(palette.surface,dp(20),palette.border));
+        bar.addView(navItem("key","Bóveda",selectedScreen!=SCREEN_SETTINGS,()->{
+            if (!DeviceAuth.hasSecureLock(this)) showNoLock(); else if (unlocked) showVault(); else showLocked();
+        }),new LinearLayout.LayoutParams(0,dp(52),1));
+        bar.addView(navItem("settings","Ajustes",selectedScreen==SCREEN_SETTINGS,this::openSettings),new LinearLayout.LayoutParams(0,dp(52),1));
+        return bar;
+    }
+
+    private View navItem(String icon,String text,boolean selected,Runnable action) {
+        LinearLayout item=row();item.setGravity(Gravity.CENTER);item.setClickable(true);item.setFocusable(true);
+        item.setBackground(round(selected?palette.accentSoft:Color.TRANSPARENT,dp(15),selected?palette.accentSoft:Color.TRANSPARENT));
+        IconView glyph=new IconView(this,icon,selected?palette.accent:palette.muted);item.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
+        TextView label=label(text,14,selected?palette.accent:palette.muted,selected);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(8);item.addView(label,lp);
+        item.setOnClickListener(v->action.run());return item;
+    }
+
+    private LinearLayout brandHeader() {
+        LinearLayout header=row();header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name=label("Seguridad",20,palette.text,true);header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        return header;
+    }
+
+    private LinearLayout card() {
+        LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);view.setPadding(dp(16),dp(16),dp(16),dp(14));
+        view.setBackground(round(palette.surface,dp(19),palette.border));return view;
+    }
+
+    private ScrollView contentScroll() {
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
+        content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);scroll.addView(content);
+        return scroll;
+    }
+
+    private View iconBadge(String icon) {
+        FrameLayout badge=new FrameLayout(this);
+        badge.setBackground(round(palette.accentSoft,dp(20),palette.accentSoft));
+        IconView view=new IconView(this,icon,palette.accent);
+        FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(dp(26),dp(26),Gravity.CENTER);badge.addView(view,p);
+        badge.setContentDescription(icon.equals("lock")?"Bóveda bloqueada":"Seguridad del dispositivo");
+        return badge;
+    }
+
+    private View iconTextAction(String icon,String text,Runnable action) {
+        LinearLayout box=row();box.setGravity(Gravity.CENTER);box.setPadding(dp(14),0,dp(14),0);
+        box.setBackground(round(palette.accent,dp(16),palette.accent));box.setClickable(true);box.setFocusable(true);
+        IconView glyph=new IconView(this,icon,palette.onAccent);box.addView(glyph,new LinearLayout.LayoutParams(dp(18),dp(18)));
+        TextView title=label(text,14,palette.onAccent,true);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(8);box.addView(title,p);
+        box.setContentDescription(text);box.setOnClickListener(v->action.run());return box;
+    }
+
+    private View iconButton(String icon,String description) {
+        FrameLayout frame=new FrameLayout(this);frame.setMinimumWidth(dp(48));frame.setMinimumHeight(dp(48));frame.setBackground(round(palette.raised,dp(14),palette.border));frame.setContentDescription(description);frame.setClickable(true);frame.setFocusable(true);
+        frame.addView(new IconView(this,icon,palette.muted),new FrameLayout.LayoutParams(dp(20),dp(20),Gravity.CENTER));
+        return frame;
+    }
+
+    private ActionControl wideAction(String icon,String text,Runnable action) {
+        ActionControl box=new ActionControl(this);box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(14),0,dp(14),0);box.setBackground(round(palette.surface,dp(15),palette.border));
+        IconView glyph=new IconView(this,icon,palette.accent);box.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
+        TextView title=label(text,14,palette.text,true);box.actionLabel=title;LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(10);box.addView(title,p);
+        if(action!=null){box.setClickable(true);box.setFocusable(true);box.setOnClickListener(v->action.run());}
+        box.setContentDescription(text);return box;
+    }
+
+    private View initialBadge(String text) {
+        FrameLayout frame=new FrameLayout(this);frame.setBackground(round(palette.accentSoft,dp(14),palette.accentSoft));
+        String initial=text==null||text.trim().isEmpty()?"•":text.trim().substring(0,1).toUpperCase(Locale.ROOT);
+        TextView label=label(initial,16,palette.accent,true);label.setGravity(Gravity.CENTER);frame.addView(label,new FrameLayout.LayoutParams(-1,-1));
+        return frame;
+    }
+
+    private void searchBar() {
+        LinearLayout box=row();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(14),0,dp(14),0);box.setBackground(round(palette.surface,dp(16),palette.border));
+        box.addView(new IconView(this,"search",palette.muted),new LinearLayout.LayoutParams(dp(20),dp(20)));
+        search=new EditText(this);search.setSingleLine(true);search.setHint("Buscar en tus claves");search.setHintTextColor(palette.muted);search.setTextColor(palette.text);search.setTextSize(15);
+        search.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);search.setImeOptions(search.getImeOptions()|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);search.setBackgroundColor(Color.TRANSPARENT);search.setSaveEnabled(false);search.setPadding(dp(12),dp(12),0,dp(12));search.setText(query);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);box.addView(search,p);
+        search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){query=s.toString();populate();}public void afterTextChanged(android.text.Editable e){}});
+        content.addView(box,new LinearLayout.LayoutParams(-1,dp(54)));
+    }
+
+    private void addEmptyState(boolean empty) {
+        LinearLayout state=card();state.setGravity(Gravity.CENTER_HORIZONTAL);state.setPadding(dp(20),dp(30),dp(20),dp(30));
+        View icon=iconBadge(empty?"key":"search");state.addView(icon,new LinearLayout.LayoutParams(dp(54),dp(54)));
+        addSpace(state,dp(16));addText(state,empty?"Tu bóveda está vacía":"Sin resultados",18,palette.text,true,Gravity.CENTER);
+        addText(state,empty?"Añade una clave para tenerla a mano.":"Prueba con otro nombre o usuario.",14,palette.muted,false,Gravity.CENTER);
+        if(empty){addSpace(state,dp(12));View add=wideAction("add","Añadir primera clave",()->editEntry(null));state.addView(add,new LinearLayout.LayoutParams(-1,dp(48)));}
+        list.addView(state,new LinearLayout.LayoutParams(-1,-2));
     }
 
     private void showLocked() {
-        base(); root.setGravity(Gravity.CENTER);
-        TextView emblem = label("S", 25, Color.WHITE, true); emblem.setGravity(Gravity.CENTER); emblem.setBackground(circle(green));
-        LinearLayout badge = new LinearLayout(this); badge.setGravity(Gravity.CENTER); badge.addView(emblem, new LinearLayout.LayoutParams(64,64)); root.addView(badge);
-        addSpace(root, 22); addText(root, "Seguridad", 32, ink, true, Gravity.CENTER);
-        addSpace(root, 35); button(root, "Desbloquear con biometría", green, () -> authenticate());
-        addSpace(root, 12); button(root, "Usar PIN o patrón", Color.WHITE, () -> credentialAuth());
-        addSpace(root, 12); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
+        screen = SCREEN_LOCKED;
+        base();
+        root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
+        content.addView(brandHeader());
+        addSpace(content, dp(52));
+        content.addView(iconBadge("lock"),new LinearLayout.LayoutParams(dp(62),dp(62)));
+        addSpace(content, dp(24));
+        addText(content, "Bóveda protegida", 30, palette.text, true, Gravity.START);
+        addText(content, "Desbloquea para ver tus claves guardadas.", 16, palette.muted, false, Gravity.START);
+        addSpace(content, dp(28));
+        button(content, "Desbloquear", palette.accent, this::authenticate);
+        addSpace(content, dp(10));
+        secondaryButton(content, "Usar PIN o patrón", this::credentialAuth);
+        root.addView(navBar(SCREEN_LOCKED));
     }
 
     private void authenticate() {
@@ -157,56 +324,63 @@ public class MainActivity extends Activity {
 
     private void showVault() {
         if (!unlocked) { showLocked(); return; }
-        base(); root.setGravity(Gravity.TOP);
-        LinearLayout top = row(); top.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
-        addText(titles,"Seguridad",27,ink,true,Gravity.START);
-        top.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
-        TextView add = pill("+ Nueva clave",green,Color.WHITE); add.setOnClickListener(v->editEntry(null)); top.addView(add);
-        root.addView(top); addSpace(root,20);
-        search = new EditText(this); search.setSingleLine(true); search.setHint("Buscar sitio, cuenta o usuario"); search.setTextSize(15);
-        search.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); search.setBackground(round(Color.WHITE,14,line));
-        search.setSaveEnabled(false);
-        search.setPadding(16,12,16,12); search.setText(query); root.addView(search,new LinearLayout.LayoutParams(-1,-2));
-        search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){query=s.toString();populate();} public void afterTextChanged(android.text.Editable e){}});
-        addSpace(root,12);
-        ScrollView scroll=new ScrollView(this); list=new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); scroll.setFillViewport(true); scroll.addView(list);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout footer=row(); footer.setGravity(Gravity.CENTER_VERTICAL);
-        TextView gen=pill("Generar contraseña",Color.WHITE,green); gen.setOnClickListener(v->generatePassword()); footer.addView(gen,new LinearLayout.LayoutParams(0,-2,1));
-        TextView autofill=pill("Activar Autorrelleno",Color.WHITE,green); autofill.setOnClickListener(v->enableAutofill());
-        LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(0,-2,1); fp.leftMargin=dp(8); footer.addView(autofill,fp);
-        root.addView(footer); populate();
-        addSpace(root, 8); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
+        screen = SCREEN_VAULT;
+        base();
+        root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout top=brandHeader();
+        View add=iconTextAction("add","Nueva clave",()->editEntry(null));
+        top.addView(add,new LinearLayout.LayoutParams(-2,dp(46)));
+        content.addView(top);
+        addSpace(content,dp(28));
+        LinearLayout heading=row();heading.setGravity(Gravity.BOTTOM);
+        TextView title=label("Tus claves",28,palette.text,true);heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        content.addView(heading);
+        entryCount=label("",14,palette.muted,false);entryCount.setPadding(0,dp(4),0,dp(5));content.addView(entryCount);
+        addSpace(content,dp(14));
+        searchBar();
+        addSpace(content,dp(12));
+        View generate=wideAction("key","Generar una contraseña",this::generatePassword);
+        content.addView(generate,new LinearLayout.LayoutParams(-1,dp(54)));
+        addSpace(content,dp(14));
+        list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);content.addView(list);
+        populate();
+        root.addView(navBar(SCREEN_VAULT));
     }
 
     private void populate() {
         if(list==null || vault==null) return;
         list.removeAllViews(); List<Vault.Entry> entries;
-        try { entries=vault.list(); } catch(Exception e){ addText(list,"No se pudieron cargar las claves.",15,muted,false,Gravity.CENTER); return; }
+        try { entries=vault.list(); if(entryCount!=null){int count=entries.size();entryCount.setText(count+(count==1?" elemento guardado":" elementos guardados"));} }
+        catch(Exception e){ addText(list,"No se pudieron cargar las claves.",15,palette.muted,false,Gravity.CENTER); return; }
         int shown=0; String q=query.toLowerCase(Locale.ROOT).trim();
         for(Vault.Entry entry:entries) {
             if(!q.isEmpty() && !(entry.label.toLowerCase(Locale.ROOT).contains(q)||entry.username.toLowerCase(Locale.ROOT).contains(q))) continue;
-            shown++; LinearLayout card=new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(16),dp(14),dp(16),dp(14)); card.setBackground(round(Color.WHITE,dp(16),line));
+            shown++; LinearLayout card=card();
             LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2); cp.bottomMargin=dp(10); list.addView(card,cp);
-            LinearLayout head=row(); TextView name=label(entry.label,18,ink,true); head.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-            TextView more=pill("•••",paper,ink); more.setOnClickListener(v->entryMenu(entry)); head.addView(more); card.addView(head);
-            addText(card,entry.username,14,ink,false,Gravity.START);
-            Button reveal=new Button(this); reveal.setText("Mostrar contraseña"); reveal.setAllCaps(false); reveal.setTextColor(green); reveal.setBackgroundColor(Color.TRANSPARENT); card.addView(reveal);
+            LinearLayout head=row(); head.setGravity(Gravity.CENTER_VERTICAL);
+            View mark=initialBadge(entry.label);head.addView(mark,new LinearLayout.LayoutParams(dp(44),dp(44)));
+            LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);
+            addText(info,entry.label,16,palette.text,true,Gravity.START);
+            addText(info,entry.username.isEmpty()?"Sin usuario":entry.username,13,palette.muted,false,Gravity.START);
+            LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,-2,1);ip.leftMargin=dp(12);head.addView(info,ip);
+            View more=iconButton("more","Más opciones para "+entry.label);more.setOnClickListener(v->entryMenu(entry));head.addView(more);card.addView(head);
+            View divider=new View(this);divider.setBackgroundColor(palette.border);LinearLayout.LayoutParams dp=new LinearLayout.LayoutParams(-1,dp(1));dp.topMargin=dp(14);dp.bottomMargin=dp(10);card.addView(divider,dp);
+            TextView secret=label("",14,palette.text,false);secret.setVisibility(View.GONE);secret.setPadding(dp(4),dp(4),dp(4),dp(10));card.addView(secret);
+            ActionControl reveal=wideAction("eye","Mostrar contraseña",null);card.addView(reveal,new LinearLayout.LayoutParams(-1,dp(42)));
             final boolean[] visible = {false};
-            reveal.setOnClickListener(v -> { visible[0] = !visible[0]; reveal.setText(visible[0] ? entry.password : "Mostrar contraseña"); });
+            reveal.setOnClickListener(v -> { visible[0] = !visible[0];secret.setText(visible[0]?entry.password:"");secret.setVisibility(visible[0]?View.VISIBLE:View.GONE);reveal.actionLabel.setText(visible[0]?"Ocultar contraseña":"Mostrar contraseña");reveal.setContentDescription(visible[0]?"Ocultar contraseña":"Mostrar contraseña"); });
         }
-        if(shown==0) addText(list,q.isEmpty()?"Aún no tienes claves guardadas.\nAñade tu primera cuenta para empezar.":"No hay resultados para esta búsqueda.",16,muted,false,Gravity.CENTER);
+        if(shown==0) addEmptyState(q.isEmpty());
     }
 
     private void entryMenu(Vault.Entry e) {
         if (!unlocked) return;
         String[] options={"Editar","Eliminar"};
-        AlertDialog menu=new AlertDialog.Builder(this).setTitle(e.label).setItems(options,(d,w)->{
+        AlertDialog menu=new AlertDialog.Builder(palette.dialogContext(this)).setTitle(e.label).setItems(options,(d,w)->{
             if (!unlocked) return;
             if(w==0) editEntry(e);
             else {
-                AlertDialog confirm=new AlertDialog.Builder(this).setTitle("¿Eliminar esta clave?")
+                AlertDialog confirm=new AlertDialog.Builder(palette.dialogContext(this)).setTitle("¿Eliminar esta clave?")
                     .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(x,y)->{
                         if (!unlocked) return;
                         try{vault.delete(e.id);populate();}catch(Exception ex){Toast.makeText(this,"No se pudo eliminar la clave",Toast.LENGTH_SHORT).show();}
@@ -225,7 +399,7 @@ public class MainActivity extends Activity {
         EditText user=field("Usuario o correo",original==null?"":original.username,false);
         EditText pass=field("Contraseña",generatedPassword != null ? generatedPassword : original==null?"":original.password,true);
         form.addView(title); form.addView(user); form.addView(pass);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(original==null?"Nueva clave":"Editar clave").setView(form)
+        AlertDialog dialog=new AlertDialog.Builder(palette.dialogContext(this)).setTitle(original==null?"Nueva clave":"Editar clave").setView(form)
                 .setNegativeButton("Cancelar",null).setPositiveButton("Guardar",null).create();
         dialog.setOnShowListener(x->{
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -245,10 +419,10 @@ public class MainActivity extends Activity {
 
     private void generatePassword() {
         LinearLayout box=new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(22),dp(8),dp(22),0);
-        SeekBar size=new SeekBar(this);size.setMax(48);size.setProgress(16);TextView value=label("Longitud: 24",14,muted,false);
+        SeekBar size=new SeekBar(this);size.setMax(48);size.setProgress(16);TextView value=label("Longitud: 24",14,palette.muted,false);
         EditText generated=field("Contraseña generada",PasswordGenerator.generate(24),true);box.addView(value);box.addView(size);box.addView(generated);
         size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int p,boolean u){int length=p+8;value.setText("Longitud: "+length);generated.setText(PasswordGenerator.generate(length));}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
-        AlertDialog generator=new AlertDialog.Builder(this).setTitle("Generador seguro").setView(box).setNegativeButton("Cerrar",null).setPositiveButton("Usar en una clave",(d,w)->editEntry(null, generated.getText().toString())).setNeutralButton("Regenerar",null).create();
+        AlertDialog generator=new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Generador seguro").setView(box).setNegativeButton("Cerrar",null).setPositiveButton("Usar en una clave",(d,w)->editEntry(null, generated.getText().toString())).setNeutralButton("Regenerar",null).create();
         generator.setOnShowListener(v->{generator.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);sensitiveFields.add(generated);secretDialogs.add(generator);generator.getButton(-3).setOnClickListener(w->generated.setText(PasswordGenerator.generate(size.getProgress()+8)));});
         generator.setOnDismissListener(d->{generated.setText("");sensitiveFields.remove(generated);secretDialogs.remove(generator);activeDialogs.remove(generator);});
         activeDialogs.add(generator);
@@ -258,7 +432,7 @@ public class MainActivity extends Activity {
     private void enableAutofill() {
         if(android.os.Build.VERSION.SDK_INT<26){Toast.makeText(this,"Autorrelleno requiere Android 8 o posterior.",Toast.LENGTH_SHORT).show();return;}
         try {Intent i=new Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE);i.setData(android.net.Uri.parse("package:"+getPackageName()));startActivity(i);}
-        catch(Exception e){new AlertDialog.Builder(this).setTitle("Activar autorrelleno").setMessage("Abre Ajustes > Contraseñas y autorrelleno y elige Seguridad como servicio. Android puede no ofrecer el acceso directo en este dispositivo.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_SETTINGS))).setNegativeButton("Cerrar",null).show();}
+        catch(Exception e){new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Activar autorrelleno").setMessage("Abre Ajustes > Contraseñas y autorrelleno y elige Seguridad como servicio. Android puede no ofrecer el acceso directo en este dispositivo.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_SETTINGS))).setNegativeButton("Cerrar",null).show();}
     }
 
     private void checkForUpdates() {
@@ -283,7 +457,7 @@ public class MainActivity extends Activity {
                 updateFragment.clearStatus();
                 break;
             case UpdateFragment.AVAILABLE:
-                AlertDialog available = new AlertDialog.Builder(this)
+                AlertDialog available = new AlertDialog.Builder(palette.dialogContext(this))
                         .setTitle("Versión " + release.versionName + " disponible")
                         .setMessage("¿Quieres descargar esta actualización de Seguridad?")
                         .setNegativeButton("Ahora no", (d,w) -> updateFragment.clearIfState(UpdateFragment.AVAILABLE))
@@ -296,7 +470,7 @@ public class MainActivity extends Activity {
                 showUpdateProgress("Descargando y verificando la actualización…");
                 break;
             case UpdateFragment.DOWNLOADED:
-                AlertDialog ready = new AlertDialog.Builder(this)
+                AlertDialog ready = new AlertDialog.Builder(palette.dialogContext(this))
                         .setTitle("Actualización verificada")
                         .setMessage("Android abrirá el instalador para que confirmes la instalación.")
                         .setNegativeButton("Cancelar", (d,w) -> updateFragment.clearIfState(UpdateFragment.DOWNLOADED))
@@ -319,13 +493,13 @@ public class MainActivity extends Activity {
     private void showUpdateProgress(String message) {
         LinearLayout body = new LinearLayout(this); body.setGravity(Gravity.CENTER_VERTICAL); body.setPadding(dp(20),dp(18),dp(20),dp(18));
         ProgressBar spinner = new ProgressBar(this); body.addView(spinner,new LinearLayout.LayoutParams(dp(36),dp(36)));
-        TextView text = label(message,15,ink,false); text.setPadding(dp(16),0,0,0); body.addView(text);
-        updateProgress = new AlertDialog.Builder(this).setView(body).setCancelable(false).create();
+        TextView text = label(message,15,palette.text,false); text.setPadding(dp(16),0,0,0); body.addView(text);
+        updateProgress = new AlertDialog.Builder(palette.dialogContext(this)).setView(body).setCancelable(false).create();
         trackDialog(updateProgress); updateProgress.show();
     }
 
     private void showUpdateMessage(String message) {
-        AlertDialog dialog = new AlertDialog.Builder(this).setMessage(message).setPositiveButton("Aceptar",null).create();
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this)).setMessage(message).setPositiveButton("Aceptar",null).create();
         trackDialog(dialog); dialog.show();
     }
 
@@ -479,32 +653,60 @@ public class MainActivity extends Activity {
     }
 
     private void base(){
-        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(20),dp(22),dp(18));
+        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(24),dp(20),dp(24),dp(16));
         root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        root.setBackgroundColor(paper);
+        root.setBackgroundColor(palette.bg);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             int left, top, right, bottom;
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
                 left=bars.left;top=bars.top;right=bars.right;bottom=bars.bottom;
             } else { left=insets.getSystemWindowInsetLeft();top=insets.getSystemWindowInsetTop();right=insets.getSystemWindowInsetRight();bottom=insets.getSystemWindowInsetBottom(); }
-            view.setPadding(dp(22)+left,dp(20)+top,dp(22)+right,dp(18)+bottom);
+            view.setPadding(dp(24)+left,dp(20)+top,dp(24)+right,dp(16)+bottom);
             return insets;
         });
-        setContentView(root);root.requestApplyInsets();list=null;
+        setContentView(root);root.requestApplyInsets();list=null;content=null;entryCount=null;
     }
     private void trackDialog(AlertDialog dialog){
         activeDialogs.add(dialog);
         dialog.setOnDismissListener(d -> activeDialogs.remove(dialog));
     }
     private int dp(int value){ return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }
-    private EditText field(String hint,String text,boolean secret){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(text);e.setTextSize(15);int safe=InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;e.setInputType(secret?safe|InputType.TYPE_TEXT_VARIATION_PASSWORD:safe);e.setImeOptions(e.getImeOptions()|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);e.setSaveEnabled(false);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);e.setLayoutParams(p);return e;}
+    private EditText field(String hint,String text,boolean secret){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setHintTextColor(palette.muted);e.setTextColor(palette.text);e.setText(text);e.setTextSize(16);int safe=InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;e.setInputType(secret?safe|InputType.TYPE_TEXT_VARIATION_PASSWORD:safe);e.setImeOptions(e.getImeOptions()|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);e.setSaveEnabled(false);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);e.setLayoutParams(p);return e;}
     private LinearLayout row(){LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);return r;}
-    private TextView pill(String t,int bg,int fg){TextView v=label(t,14,fg,true);v.setGravity(Gravity.CENTER);v.setPadding(14,11,14,11);v.setBackground(round(bg,22,bg==Color.WHITE?line:bg));v.setClickable(true);return v;}
-    private void button(LinearLayout parent,String text,int color,Runnable action){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextSize(16);b.setTextColor(color==Color.WHITE?ink:Color.WHITE);b.setBackground(round(color,14,color));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=6;parent.addView(b,p);b.setOnClickListener(v->action.run());}
-    private void addText(LinearLayout p,String s,int size,int color,boolean bold,int gravity){TextView t=label(s,size,color,bold);t.setGravity(gravity);t.setPadding(0,4,0,5);p.addView(t,new LinearLayout.LayoutParams(-1,-2));}
+    private void button(LinearLayout parent,String text,int color,Runnable action){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextSize(16);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setTextColor(palette.onAccent);b.setGravity(Gravity.CENTER);b.setPadding(dp(18),dp(12),dp(18),dp(12));b.setBackground(round(color,dp(16),color));b.setMinHeight(dp(52));parent.addView(b,new LinearLayout.LayoutParams(-1,-2));b.setOnClickListener(v->action.run());}
+    private void secondaryButton(LinearLayout parent,String text,Runnable action){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextSize(15);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setTextColor(palette.text);b.setGravity(Gravity.CENTER);b.setPadding(dp(18),dp(12),dp(18),dp(12));b.setBackground(round(palette.surface,dp(16),palette.border));b.setMinHeight(dp(50));parent.addView(b,new LinearLayout.LayoutParams(-1,-2));b.setOnClickListener(v->action.run());}
+    private void addText(LinearLayout p,String s,int size,int color,boolean bold,int gravity){TextView t=label(s,size,color,bold);t.setGravity(gravity);t.setPadding(0,dp(4),0,dp(5));p.addView(t,new LinearLayout.LayoutParams(-1,-2));}
     private TextView label(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     private void addSpace(LinearLayout p,int h){View v=new View(this);p.addView(v,new LinearLayout.LayoutParams(1,h));}
-    private GradientDrawable round(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(radius);if(stroke!=color)d.setStroke(1,stroke);return d;}
+    private GradientDrawable round(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(radius);if(stroke!=color)d.setStroke(dp(1),stroke);return d;}
     private GradientDrawable circle(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setShape(GradientDrawable.OVAL);return d;}
+
+    private AlertDialog.Builder dialogBuilder() { return new AlertDialog.Builder(palette.dialogContext(this)); }
+
+    private static final class ActionControl extends LinearLayout {
+        TextView actionLabel;
+        ActionControl(Context context){super(context);setOrientation(HORIZONTAL);}
+    }
+
+    private final class IconView extends View {
+        private final String name;
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        IconView(Context context,String name,int color){super(context);this.name=name;paint.setColor(color);paint.setStrokeWidth(2f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);}
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);float w=getWidth(),h=getHeight(),s=Math.min(w,h),cx=w/2f,cy=h/2f,u=s/24f;canvas.save();canvas.translate(cx-12*u,cy-12*u);canvas.scale(u,u);
+            switch(name){
+                case "search":canvas.drawCircle(10,10,6.5f,paint);canvas.drawLine(15,15,21,21,paint);break;
+                case "add":canvas.drawLine(12,4,12,20,paint);canvas.drawLine(4,12,20,12,paint);break;
+                case "lock":{Path shackle=new Path();shackle.moveTo(6,10);shackle.lineTo(6,7);shackle.cubicTo(6,1,18,1,18,7);shackle.lineTo(18,10);canvas.drawPath(shackle,paint);canvas.drawRoundRect(4,9,20,22,3,3,paint);canvas.drawCircle(12,15,1,paint);canvas.drawLine(12,16,12,18,paint);break;}
+                case "shield":{Path path=new Path();path.moveTo(12,2);path.lineTo(21,5);path.lineTo(20,13);path.cubicTo(19,18,15,21,12,22);path.cubicTo(9,21,5,18,4,13);path.lineTo(3,5);path.close();canvas.drawPath(path,paint);canvas.drawLine(8,12,11,15,paint);canvas.drawLine(11,15,16,9,paint);break;}
+                case "key":canvas.drawCircle(8,9,5,paint);canvas.drawLine(12,12,21,21,paint);canvas.drawLine(17,17,20,14,paint);canvas.drawLine(19,19,22,16,paint);break;
+                case "eye":{Path eye=new Path();eye.moveTo(2,12);eye.cubicTo(6,5,18,5,22,12);eye.cubicTo(18,19,6,19,2,12);canvas.drawPath(eye,paint);canvas.drawCircle(12,12,3,paint);break;}
+                case "settings":canvas.drawCircle(12,12,3,paint);canvas.drawCircle(12,12,8,paint);canvas.drawLine(12,1,12,4,paint);canvas.drawLine(12,20,12,23,paint);canvas.drawLine(1,12,4,12,paint);canvas.drawLine(20,12,23,12,paint);break;
+                case "more":paint.setStyle(Paint.Style.FILL);canvas.drawCircle(5,12,1.5f,paint);canvas.drawCircle(12,12,1.5f,paint);canvas.drawCircle(19,12,1.5f,paint);paint.setStyle(Paint.Style.STROKE);break;
+                default:canvas.drawCircle(12,12,8,paint);
+            }
+            canvas.restore();
+        }
+    }
 }

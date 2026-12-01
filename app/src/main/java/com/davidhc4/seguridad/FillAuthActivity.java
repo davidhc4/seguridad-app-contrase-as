@@ -23,12 +23,18 @@ public final class FillAuthActivity extends Activity {
     private boolean launched;
 
     @Override protected void onCreate(Bundle state) {
+        ThemePalette palette = ThemePalette.load(this);
+        palette.applyTheme(this);
         super.onCreate(state);
+        palette.applyWindow(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         TextView message = new TextView(this);
         message.setText(R.string.autofill_unlock_message);
         message.setGravity(Gravity.CENTER);
-        message.setPadding(32, 32, 32, 32);
+        message.setTextColor(palette.text);
+        message.setBackgroundColor(palette.bg);
+        int padding = Math.round(32 * getResources().getDisplayMetrics().density);
+        message.setPadding(padding, padding, padding, padding);
         setContentView(message);
         if (state != null && state.getBoolean("auth_launched", false)) { launched = true; return; }
         requestDeviceAuth();
