@@ -43,7 +43,7 @@ Al guardar desde Autocompletar, Seguridad usa como etiqueta visible el nombre de
 
 En **Ajustes → Actualizaciones**, pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. Android puede pedir permiso para que Seguridad solicite la instalación. La app no busca ni instala actualizaciones al abrirse.
 
-La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) muestra el APK firmado más reciente y su archivo `.sha256`. Descarga ambos en la misma carpeta para comprobar el resumen con `sha256sum -c seguridad-v1.2.0.apk.sha256`. La versión publicada es `v1.2.0` (`versionCode` `3`). [Descargar el APK firmado](https://github.com/davidhc4/seguridad-app-contrase-as/releases/download/v1.2.0/seguridad-v1.2.0.apk).
+La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) muestra el APK firmado más reciente y su archivo `.sha256`. Descarga ambos en la misma carpeta para comprobar el resumen con `sha256sum -c seguridad-v1.3.0.apk.sha256`. La versión publicada es `v1.3.0` (`versionCode` `4`). [Descargar el APK firmado](https://github.com/davidhc4/seguridad-app-contrase-as/releases/download/v1.3.0/seguridad-v1.3.0.apk).
 
 Una actualización firmada con la misma clave y el mismo `applicationId` conserva la bóveda cifrada del dispositivo. La versión de depuración usa otra firma y Android no permite actualizarla directamente con el APK estable; Seguridad no migra datos entre firmas. Usa solo datos ficticios en la versión de depuración. Si necesitas conservar alguna clave de una instalación de prueba, recupérala manualmente antes de desinstalarla; no hay migración automática.
 
@@ -55,9 +55,9 @@ El flujo puede construir y firmar el APK con los secretos de Actions `ANDROID_RE
 
 ## Verificación
 
-Para la versión publicada `1.2.0`, `./gradlew --no-daemon assembleDebug lintDebug assembleRelease lintRelease` completó correctamente. Sus APKs declaran `com.davidhc4.seguridad`, `versionName` `1.2.0` y `versionCode` `3`; el APK release está firmado con el certificado de Seguridad fijado para las actualizaciones. Cada variante reporta 10 advertencias de lint, sin errores.
+Para la versión publicada `1.3.0`, un build limpio de release y `lintRelease` completaron correctamente sobre el commit `345c105`. El APK declara `com.davidhc4.seguridad`, `versionName` `1.3.0` y `versionCode` `4`; `apksigner` verificó la firma con el certificado estable de Seguridad y el resumen SHA-256 del APK publicado coincide con el asset de GitHub. La ejecución de Actions [46713973924](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46713973924) completó correctamente el build de depuración, lint y la publicación validada.
 
-La [prueba de interfaz en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46701792845) comprobó el acceso a Ajustes, el distintivo y la versión en Acerca de, y que cada tema se conserva al volver a abrir la app. La prueba usó una imagen AOSP y cubrió los ajustes de apariencia.
+La [prueba de interfaz de `v1.2.0` en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46701792845) comprobó el acceso a Ajustes, el distintivo y la versión en Acerca de, y que cada tema se conserva al volver a abrir la app. La prueba usó una imagen AOSP y cubrió los ajustes de apariencia.
 
 ### Prueba manual de extremo a extremo pendiente
 
