@@ -3,6 +3,7 @@ package com.davidhc4.seguridad;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -46,11 +47,16 @@ public final class SettingsPanel {
         addSectionTitle(content, "Apariencia", "");
         LinearLayout options = new LinearLayout(context);
         options.setOrientation(LinearLayout.HORIZONTAL);
-        options.addView(themeOption("☀︎", "Claro", false), new LinearLayout.LayoutParams(0, dp(96), 1));
-        View gap = new View(context);
-        options.addView(gap, new LinearLayout.LayoutParams(dp(10), 1));
-        options.addView(themeOption("◐︎", "Oscuro", true), new LinearLayout.LayoutParams(0, dp(96), 1));
-        content.addView(options);
+        options.setGravity(Gravity.CENTER);
+        options.setPadding(dp(4), dp(4), dp(4), dp(4));
+        options.setBackground(drawable(palette.raised, palette.border, 28));
+        options.setElevation(dp(2));
+        options.addView(themeOption("☀︎", "Claro", false), new LinearLayout.LayoutParams(dp(108), dp(44)));
+        options.addView(themeOption("◐︎", "Oscuro", true), new LinearLayout.LayoutParams(dp(108), dp(44)));
+        LinearLayout optionsOuter = new LinearLayout(context);
+        optionsOuter.setGravity(Gravity.CENTER);
+        optionsOuter.addView(options, new LinearLayout.LayoutParams(-2, dp(52)));
+        content.addView(optionsOuter);
         addSpace(content, 24);
 
         addSectionTitle(content, "Autorrelleno", "Guarda inicios de sesión desde las aplicaciones y sitios compatibles.");
@@ -71,7 +77,7 @@ public final class SettingsPanel {
         about.setOrientation(LinearLayout.VERTICAL);
         about.setGravity(Gravity.CENTER_HORIZONTAL);
         about.setPadding(dp(18), dp(20), dp(18), dp(20));
-        about.setBackground(drawable(palette.surface, palette.border, 20));
+        about.setBackground(drawable(palette.surface, palette.border, 22));
         ImageView mark = new ImageView(context);
         mark.setImageResource(R.drawable.distintivo);
         mark.setContentDescription("Distintivo de Seguridad");
@@ -91,18 +97,18 @@ public final class SettingsPanel {
         boolean selected = palette.isDark() == dark;
         LinearLayout option = new LinearLayout(context);
         option.setGravity(Gravity.CENTER);
-        option.setOrientation(LinearLayout.VERTICAL);
-        option.setBackground(drawable(selected ? palette.accentSoft : palette.surface,
-                selected ? palette.accent : palette.border, 18));
+        option.setOrientation(LinearLayout.HORIZONTAL);
+        option.setBackground(drawable(selected ? palette.accentSoft : Color.TRANSPARENT,
+                selected ? palette.accent : Color.TRANSPARENT, 22));
         option.setClickable(true);
         option.setFocusable(true);
         option.setSelected(selected);
         option.setContentDescription("Modo " + label + (selected ? ", seleccionado" : ""));
-        TextView icon = text(symbol, 23, selected ? palette.accent : palette.muted, true);
+        TextView icon = text(symbol, 18, selected ? palette.accent : palette.muted, true);
         option.addView(icon);
-        TextView title = text(label, 15, selected ? palette.text : palette.muted, true);
+        TextView title = text(label, 14, selected ? palette.text : palette.muted, true);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
-        p.topMargin = dp(5);
+        p.leftMargin = dp(7);
         option.addView(title, p);
         option.setOnClickListener(v -> {
             boolean changed = palette.isDark() != dark;
@@ -117,7 +123,7 @@ public final class SettingsPanel {
         LinearLayout card = new LinearLayout(context);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(16), dp(14), dp(14), dp(14));
-        card.setBackground(drawable(palette.surface, palette.border, 18));
+        card.setBackground(drawable(palette.surface, palette.border, 22));
         card.setClickable(true);
         card.setFocusable(true);
         LinearLayout copy = new LinearLayout(context);
