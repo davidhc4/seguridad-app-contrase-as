@@ -70,10 +70,12 @@ public final class DeviceAuth {
             requestDeviceCredential(callback);
             return;
         }
+        if (Build.VERSION.SDK_INT < 28) { callback.onResult(false); return; }
         if (!biometricAvailable()) { callback.onResult(false); return; }
         authenticateBiometric(callback);
     }
 
+    @android.annotation.TargetApi(28)
     private void authenticateBiometric(Callback callback) {
         final boolean[] completed = {false};
         Callback once = success -> {
