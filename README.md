@@ -24,7 +24,7 @@ El APK se genera en `app/build/outputs/apk/debug/app-debug.apk`. El Wrapper desc
 - Desbloquear con la credencial del dispositivo y biometría cuando esté disponible.
 - Guardar la bóveda cifrada en almacenamiento privado de la aplicación, excluido de las copias de seguridad de Android.
 - Cambiar entre apariencia **Claro** y **Oscuro** desde **Ajustes → Apariencia**; la selección persiste entre reinicios. La primera apertura sigue el tema del sistema hasta que eliges un modo.
-- Ver en **Ajustes → Acerca de** el distintivo compartido de Seguridad, el nombre de la app y la versión instalada.
+- Ver en **Ajustes → Acerca de** el distintivo compartido de Bolsillo y Placas, el nombre de la app y la versión instalada.
 - Ofrecer el servicio oficial de Autocompletar de Android para guardar, actualizar y rellenar credenciales en aplicaciones nativas compatibles y en dominios HTTPS reconocidos por Chrome del sistema.
 
 El uso de Autocompletar depende de que el usuario habilite Seguridad como servicio de Autocompletar en los ajustes de Android y de que la aplicación de destino exponga campos compatibles. Para otros contextos, las credenciales se gestionan manualmente. Seguridad no usa superposiciones. La bóveda funciona sin conexión; la red solo se usa si eliges **Ajustes → Actualizaciones → Buscar actualizaciones**.
@@ -42,7 +42,7 @@ Al guardar desde Autocompletar, Seguridad usa como etiqueta visible el nombre de
 
 En **Ajustes → Actualizaciones**, pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. Android puede pedir permiso para que Seguridad solicite la instalación. La app no busca ni instala actualizaciones al abrirse.
 
-La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) muestra el APK firmado más reciente y su archivo `.sha256`. Descarga ambos en la misma carpeta para comprobar el resumen con `sha256sum -c seguridad-v1.1.0.apk.sha256` (sustituye el nombre por el del activo que descargues). La primera versión estable publicada fue `v1.1.0` (`versionCode` `2`). El código actual está configurado como `v1.2.0` (`versionName` `1.2.0`, `versionCode` `3`); su APK se publicará en Lanzamientos cuando se publique esa versión.
+La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) muestra el APK firmado más reciente y su archivo `.sha256`. Descarga ambos en la misma carpeta para comprobar el resumen con `sha256sum -c seguridad-v1.2.0.apk.sha256`. La versión publicada es `v1.2.0` (`versionCode` `3`). [Descargar el APK firmado](https://github.com/davidhc4/seguridad-app-contrase-as/releases/download/v1.2.0/seguridad-v1.2.0.apk).
 
 Una actualización firmada con la misma clave y el mismo `applicationId` conserva la bóveda cifrada del dispositivo. La versión de depuración usa otra firma y Android no permite actualizarla directamente con el APK estable; Seguridad no migra datos entre firmas. Usa solo datos ficticios en la versión de depuración. Si necesitas conservar alguna clave de una instalación de prueba, recupérala manualmente antes de desinstalarla; no hay migración automática.
 
@@ -54,9 +54,9 @@ El flujo puede construir y firmar el APK con los secretos de Actions `ANDROID_RE
 
 ## Verificación
 
-La compilación local de esta versión con `./gradlew --no-daemon assembleDebug lintDebug` finalizó correctamente. GitHub Actions ejecuta el mismo comando con Android SDK 35 y Java 17.
+En esta versión, `./gradlew --no-daemon assembleDebug lintDebug assembleRelease lintRelease` completó correctamente. Los APKs de depuración y release declaran `com.davidhc4.seguridad`, `versionName` `1.2.0` y `versionCode` `3`; el APK release está firmado con el certificado de Seguridad fijado para las actualizaciones. Cada variante reporta 10 advertencias de lint, sin errores.
 
-Se intentó arrancar un emulador Android 11 (API 30) x86_64 con emulación por software y una partición de datos de 768 MB. El emulador se cerró antes de iniciar Android porque el entorno no tenía suficiente espacio libre para el AVD. No se instaló ni se ejecutó la aplicación en un emulador o dispositivo. La imagen AOSP elegida tampoco incluye Chrome; la prueba de Chrome requiere un dispositivo compatible o una imagen Play Store. Por tanto, las pruebas de extremo a extremo descritas abajo siguen pendientes.
+La [prueba de interfaz en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46701792845) comprobó el acceso a Ajustes, el distintivo y la versión en Acerca de, y que cada tema se conserva al volver a abrir la app. La prueba usó una imagen AOSP y cubrió los ajustes de apariencia.
 
 ### Prueba manual de extremo a extremo pendiente
 
