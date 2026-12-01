@@ -40,13 +40,15 @@ Al guardar desde Autocompletar, Seguridad usa como etiqueta visible el nombre de
 
 Pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. La app no busca ni instala actualizaciones al abrirse.
 
-La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) también permite descargar el APK. La primera versión estable es `v1.1.0` (`versionName` `1.1.0`, `versionCode` `2`), con el archivo `seguridad-v1.1.0.apk`.
+La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) también permite descargar el APK. La versión estable inicial está configurada como `v1.1.0` (`versionName` `1.1.0`, `versionCode` `2`), con el archivo `seguridad-v1.1.0.apk`. Consulta la página de Lanzamientos para ver si ya está publicada.
 
 Una actualización firmada con la misma clave y el mismo `applicationId` conserva la bóveda cifrada del dispositivo. La versión de depuración usa otra firma y Android no permite actualizarla directamente con el APK estable; Seguridad no migra datos entre firmas. Usa solo datos ficticios en la versión de depuración. Si necesitas conservar alguna clave de una instalación de prueba, recupérala manualmente antes de desinstalarla; no hay migración automática.
 
 ### Publicación para mantenedores
 
-Para el flujo automatizado, despacha **Android build and release** desde `main` con la etiqueta exacta `v1.1.0`. El job exige que esa etiqueta apunte a un commit de `main` y coincida con la versión configurada. Requiere los secretos de Actions `ANDROID_RELEASE_KEYSTORE_BASE64` y `ANDROID_RELEASE_KEYSTORE_PASSWORD`; el alias fijo es `seguridad-release`. Mantén la misma clave de firma para todas las versiones y no la guardes en el repositorio. El flujo valida el APK firmado y publica el APK y el archivo `.sha256` como activos de la versión.
+Para cada versión, incrementa tanto `versionName` como `versionCode` en `app/build.gradle` y crea en `main` la etiqueta estable coincidente (`v1.1.0` para la versión inicial). Desde la rama `main`, despacha **Android build and release** con el input `tag` exacto. El flujo comprueba que la etiqueta pertenezca a `main` y que el APK tenga el paquete, versión, código y certificado de firma esperados; publica `seguridad-<tag>.apk` y su archivo `.sha256`.
+
+El flujo puede construir y firmar el APK con los secretos de Actions `ANDROID_RELEASE_KEYSTORE_BASE64` y `ANDROID_RELEASE_KEYSTORE_PASSWORD` (alias fijo `seguridad-release`). Como alternativa, puedes pasar el input opcional `apk_ref` con el valor exacto `release-apks/<tag>` y guardar el APK ya firmado como `seguridad-<tag>.apk` en la raíz de esa rama pública de staging. Esa ruta no necesita la clave privada en GitHub; el flujo verifica el APK contra la huella de firma fijada antes de publicarlo. Mantén la misma clave para las actualizaciones futuras y no la guardes en el repositorio.
 
 ## Verificación
 

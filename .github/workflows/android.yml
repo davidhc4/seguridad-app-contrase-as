@@ -9,6 +9,10 @@ on:
         description: Existing stable tag to build and publish (for example v1.1.0)
         required: true
         type: string
+      apk_ref:
+        description: Optional prebuilt signed APK branch (must be release-apks/<tag>)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
       cancel-in-progress: false
     env:
       RELEASE_TAG: ${{ inputs.tag }}
+      APK_REF: ${{ inputs.apk_ref }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,8 +79,24 @@ jobs:
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Verify release tag matches app version
+        id: release-version
         run: ./gradlew --no-daemon "-PreleaseTag=$RELEASE_TAG" :app:verifyReleaseTag
+      - name: Read versionCode from tagged app configuration
+        id: tagged-config
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          from pathlib import Path
+
+          source = Path('app/build.gradle').read_text(encoding='utf-8')
+          block = re.search(r'\bdefaultConfig\s*\{([^}]*)\}', source, re.S)
+          match = re.search(r'^\s*versionCode\s+([0-9]+)\s*$', block.group(1), re.M) if block else None
+          if not match or int(match.group(1)) < 1:
+              raise SystemExit('Tagged app configuration has no positive literal versionCode.')
+          print(f'version_code={match.group(1)}')
+          PY
       - name: Prepare release signing key
+        if: inputs.apk_ref == ''
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
@@ -94,50 +115,45 @@ jobs:
           chmod 600 "$KEYSTORE_PATH"
           echo "ANDROID_RELEASE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
       - name: Build and lint signed release APK
+        if: inputs.apk_ref == ''
         env:
           ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
         run: ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
       - name: Validate release package and signature
         id: validate
+        env:
+          EXPECTED_VERSION_CODE: ${{ steps.release-version.outputs.version_code || steps.tagged-config.outputs.version_code }}
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          SOURCE_APK='app/build/outputs/apk/release/app-release.apk'
           APK_NAME="seguridad-${RELEASE_TAG}.apk"
-          APK_PATH="app/build/outputs/apk/release/${APK_NAME}"
-          cp "$SOURCE_APK" "$APK_PATH"
+          APK_PATH="$RUNNER_TEMP/$APK_NAME"
+          if [[ -n "$APK_REF" ]]; then
+            EXPECTED_APK_REF="release-apks/${RELEASE_TAG}"
+            if [[ "$APK_REF" != "$EXPECTED_APK_REF" ]]; then
+              echo "Prebuilt APK ref must be exactly $EXPECTED_APK_REF." >&2
+              exit 1
+            fi
+            git fetch --force origin "refs/heads/${APK_REF}:refs/remotes/origin/${APK_REF}"
+            git show "refs/remotes/origin/${APK_REF}:${APK_NAME}" > "$APK_PATH"
+          else
+            cp 'app/build/outputs/apk/release/app-release.apk' "$APK_PATH"
+          fi
 
-          VERSION_CODE="$(python3 - "$ANDROID_HOME/build-tools/35.0.0/aapt" "$APK_PATH" "$VERSION" <<'PY'
-          import json
+          python3 - "$ANDROID_HOME/build-tools/35.0.0/aapt" "$APK_PATH" "$VERSION" "$EXPECTED_VERSION_CODE" <<'PY'
           import re
           import subprocess
           import sys
 
-          aapt, apk, expected_version = sys.argv[1:]
-          with open('app/build/outputs/apk/release/output-metadata.json', encoding='utf-8') as metadata_file:
-              metadata = json.load(metadata_file)
-          if metadata.get('applicationId') != 'com.davidhc4.seguridad':
-              raise SystemExit('Release output metadata has the wrong application id.')
-          elements = metadata.get('elements', [])
-          if len(elements) != 1:
-              raise SystemExit('Expected exactly one release APK output.')
-          element = elements[0]
-          code = element.get('versionCode')
-          if not isinstance(code, int) or code < 1:
-              raise SystemExit('Release output metadata has an invalid version code.')
-          if element.get('versionName') != expected_version:
-              raise SystemExit('Release output metadata version does not match the tag.')
-          if element.get('outputFile') != 'app-release.apk':
-              raise SystemExit('Unexpected release APK output filename.')
-
+          aapt, apk, expected_version, expected_code = sys.argv[1:]
+          if not expected_code.isdigit() or int(expected_code) < 1:
+              raise SystemExit('Tagged app configuration has an invalid version code.')
           badging = subprocess.check_output([aapt, 'dump', 'badging', apk], text=True)
           line = next((line for line in badging.splitlines() if line.startswith('package: ')), '')
           match = re.match(r"package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'(?: |$)", line)
-          if not match or match.groups() != ('com.davidhc4.seguridad', str(code), expected_version):
-              raise SystemExit('Release APK package or version differs from its Gradle output metadata.')
-          print(code)
+          if not match or match.groups() != ('com.davidhc4.seguridad', expected_code, expected_version):
+              raise SystemExit('Release APK package or version does not match the tagged app configuration.')
           PY
-          )"
 
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_PATH" > "$RUNNER_TEMP/apksigner.txt"
           CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apksigner.txt" | head -n1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
@@ -149,7 +165,7 @@ jobs:
 
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_code=$EXPECTED_VERSION_CODE" >> "$GITHUB_OUTPUT"
       - name: Create or resume draft release and publish verified assets
         env:
           APK_PATH: ${{ steps.validate.outputs.apk_path }}
@@ -235,6 +251,7 @@ jobs:
           fi
       - name: Remove temporary signing key
         if: always()
-        env:
-          ANDROID_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/seguridad-release.p12
-        run: rm -f "$ANDROID_RELEASE_KEYSTORE_PATH"
+        run: |
+          if [[ -n "${ANDROID_RELEASE_KEYSTORE_PATH:-}" ]]; then
+            rm -f "$ANDROID_RELEASE_KEYSTORE_PATH"
+          fi
