@@ -51,12 +51,6 @@ tasks.register('verifyReleaseTag') {
         if (supplied != expected) {
             throw new GradleException("Release tag must be ${expected}; received ${supplied ?: '(empty)'}")
         }
-        def githubOutput = System.getenv('GITHUB_OUTPUT')
-        if (githubOutput) {
-            new File(githubOutput).withWriterAppend('UTF-8') { writer ->
-                writer.println("version_code=${android.defaultConfig.versionCode}")
-            }
-        }
         logger.lifecycle("Release tag ${supplied} matches version ${android.defaultConfig.versionName}")
     }
 }

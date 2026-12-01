@@ -79,7 +79,6 @@ jobs:
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Verify release tag matches app version
-        id: release-version
         run: ./gradlew --no-daemon "-PreleaseTag=$RELEASE_TAG" :app:verifyReleaseTag
       - name: Read versionCode from tagged app configuration
         id: tagged-config
@@ -122,7 +121,7 @@ jobs:
       - name: Validate release package and signature
         id: validate
         env:
-          EXPECTED_VERSION_CODE: ${{ steps.release-version.outputs.version_code || steps.tagged-config.outputs.version_code }}
+          EXPECTED_VERSION_CODE: ${{ steps.tagged-config.outputs.version_code }}
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
