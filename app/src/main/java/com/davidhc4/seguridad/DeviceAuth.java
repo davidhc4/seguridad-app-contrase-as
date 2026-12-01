@@ -9,9 +9,13 @@ import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.CancellationSignal;
 
-/** Delegates authentication to Android. This object is owned by one Activity. */
+/** Delegates authentication to Android and remembers the user's explicit unlock choice. */
 public final class DeviceAuth {
     public interface Callback { void onResult(boolean authenticated); }
+    public enum Method { BIOMETRIC, CREDENTIAL }
+
+    private static final String PREFS = "auth_preferences";
+    private static final String METHOD_KEY = "auth_method";
     public static final int REQUEST_DEVICE_CREDENTIAL = 7401;
 
     private final Activity activity;
@@ -24,73 +28,102 @@ public final class DeviceAuth {
         return km != null && km.isDeviceSecure();
     }
 
-    /** Shows a biometric prompt and offers system credential authentication where supported. */
-    public void authenticate(Callback callback) {
+    /** Returns null until the user has completed the initial method choice. */
+    public Method preferredMethod() {
+        String value = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(METHOD_KEY, null);
+        if ("biometric".equals(value)) return Method.BIOMETRIC;
+        if ("credential".equals(value)) return Method.CREDENTIAL;
+        return null;
+    }
+
+    /** Persist the method only after its initial authentication has succeeded. */
+    public void remember(Method method) {
+        if (method == null) throw new IllegalArgumentException("method is required");
+        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(METHOD_KEY, method == Method.BIOMETRIC ? "biometric" : "credential").apply();
+    }
+
+    /** Availability check for presenting biometric as an initial choice. */
+    public boolean biometricAvailable() {
+        if (Build.VERSION.SDK_INT < 28 || !hasSecureLock(activity)) return false;
+        if (Build.VERSION.SDK_INT >= 29) {
+            BiometricManager manager = (BiometricManager) activity.getSystemService(Context.BIOMETRIC_SERVICE);
+            if (manager == null) return false;
+            if (Build.VERSION.SDK_INT >= 30) {
+                return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                        == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+            return manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+        }
+        // Android 9 has no BiometricManager API. Fingerprint is the only strong biometric
+        // surfaced by the platform prompt on that release, so require an enrolled fingerprint.
+        android.hardware.fingerprint.FingerprintManager manager =
+                (android.hardware.fingerprint.FingerprintManager) activity.getSystemService(Context.FINGERPRINT_SERVICE);
+        return manager != null && manager.isHardwareDetected() && manager.hasEnrolledFingerprints();
+    }
+
+    /** Authenticates with exactly the selected method. There is deliberately no silent fallback. */
+    public void authenticate(Method method, Callback callback) {
         if (callback == null) return;
-        if (!hasSecureLock(activity)) { callback.onResult(false); return; }
-        if (Build.VERSION.SDK_INT >= 30) {
-            BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
+        if (method == null || !hasSecureLock(activity)) { callback.onResult(false); return; }
+        if (method == Method.CREDENTIAL) {
+            requestDeviceCredential(callback);
+            return;
+        }
+        if (!biometricAvailable()) { callback.onResult(false); return; }
+        authenticateBiometric(callback);
+    }
+
+    private void authenticateBiometric(Callback callback) {
+        final boolean[] completed = {false};
+        Callback once = success -> {
+            if (!completed[0]) {
+                completed[0] = true;
+                callback.onResult(success);
+            }
+        };
+        try {
+            BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
                     .setTitle("Desbloquear Seguridad")
-                    .setSubtitle("Confirma tu identidad para acceder a tus claves")
-                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG |
-                            BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                    .build();
+                    .setSubtitle("Confirma tu identidad con biometría")
+                    .setNegativeButton("Cancelar", activity.getMainExecutor(), (dialog, which) -> once.onResult(false));
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+            }
+            BiometricPrompt prompt = builder.build();
             prompt.authenticate(new CancellationSignal(), activity.getMainExecutor(),
                     new BiometricPrompt.AuthenticationCallback() {
                         @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                            callback.onResult(true);
+                            once.onResult(true);
                         }
-                        @Override public void onAuthenticationFailed() { }
+                        @Override public void onAuthenticationFailed() {
+                            // A non-matching biometric is not a completed attempt; let Android
+                            // continue offering its prompt without restarting it in the app.
+                        }
                         @Override public void onAuthenticationError(int code, CharSequence message) {
-                            callback.onResult(false);
+                            once.onResult(false);
                         }
                     });
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 28 && hasEnrolledBiometric()) {
-            final boolean[] credentialFallbackStarted = {false};
-            BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
-                    .setTitle("Desbloquear Seguridad")
-                    .setSubtitle("Confirma tu identidad con biometría")
-                    .setNegativeButton("Usar PIN", activity.getMainExecutor(), (dialog, which) -> {
-                        credentialFallbackStarted[0] = true;
-                        requestDeviceCredential(callback);
-                    })
-                    .build();
-            prompt.authenticate(new CancellationSignal(), activity.getMainExecutor(),
-                    new BiometricPrompt.AuthenticationCallback() {
-                        @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) { callback.onResult(true); }
-                        @Override public void onAuthenticationFailed() { }
-                        @Override public void onAuthenticationError(int code, CharSequence message) {
-                            if (code == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
-                                    code == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT) {
-                                requestDeviceCredential(callback);
-                            } else if (!credentialFallbackStarted[0]) {
-                                callback.onResult(false);
-                            }
-                        }
-                    });
-        } else {
-            requestDeviceCredential(callback);
+        } catch (RuntimeException unavailable) {
+            once.onResult(false);
         }
     }
 
-    private boolean hasEnrolledBiometric() {
-        if (Build.VERSION.SDK_INT >= 29) {
-            BiometricManager manager = (BiometricManager) activity.getSystemService(Context.BIOMETRIC_SERVICE);
-            return manager != null && manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
-        }
-        // API 28's platform prompt supplies the final enrolled/not-enrolled check.
-        return true;
-    }
-
+    /** Starts Android's device PIN, pattern, or password screen. */
     public void requestDeviceCredential(Callback callback) {
+        if (callback == null) return;
         KeyguardManager km = (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
         if (km == null || !km.isDeviceSecure()) { callback.onResult(false); return; }
-        Intent intent = km.createConfirmDeviceCredentialIntent("Desbloquear Seguridad", "Confirma tu PIN, patrón o contraseña");
+        Intent intent = km.createConfirmDeviceCredentialIntent(
+                "Desbloquear Seguridad", "Confirma tu PIN, patrón o contraseña");
         if (intent == null) { callback.onResult(false); return; }
         pendingCallback = callback;
-        activity.startActivityForResult(intent, REQUEST_DEVICE_CREDENTIAL);
+        try {
+            activity.startActivityForResult(intent, REQUEST_DEVICE_CREDENTIAL);
+        } catch (RuntimeException unavailable) {
+            pendingCallback = null;
+            callback.onResult(false);
+        }
     }
 
     /** Forward only this Activity's matching result here. The callback is instance scoped. */

@@ -24,27 +24,27 @@ public final class ThemePalette {
         this.appContext = context.getApplicationContext();
         this.dark = dark;
         if (dark) {
-            bg = Color.rgb(18, 21, 29);
-            surface = Color.rgb(27, 31, 42);
-            raised = Color.rgb(36, 42, 56);
-            border = Color.rgb(61, 69, 86);
-            text = Color.rgb(240, 242, 248);
-            muted = Color.rgb(174, 182, 199);
-            accent = Color.rgb(157, 168, 255);
-            accentSoft = Color.rgb(51, 58, 91);
-            onAccent = Color.rgb(24, 29, 54);
-            danger = Color.rgb(255, 143, 147);
-        } else {
-            bg = Color.rgb(247, 248, 252);
-            surface = Color.WHITE;
-            raised = Color.rgb(238, 241, 249);
-            border = Color.rgb(220, 224, 235);
-            text = Color.rgb(28, 32, 45);
-            muted = Color.rgb(94, 103, 123);
-            accent = Color.rgb(67, 78, 194);
-            accentSoft = Color.rgb(232, 235, 255);
+            bg = Color.rgb(11, 11, 13);
+            surface = Color.rgb(28, 28, 30);
+            raised = Color.rgb(44, 44, 46);
+            border = Color.rgb(56, 56, 58);
+            text = Color.rgb(245, 245, 247);
+            muted = Color.rgb(174, 174, 180);
+            accent = Color.rgb(79, 155, 255);
+            accentSoft = Color.rgb(27, 49, 74);
             onAccent = Color.WHITE;
-            danger = Color.rgb(173, 43, 54);
+            danger = Color.rgb(255, 105, 97);
+        } else {
+            bg = Color.rgb(242, 242, 247);
+            surface = Color.WHITE;
+            raised = Color.rgb(229, 229, 234);
+            border = Color.rgb(220, 220, 225);
+            text = Color.rgb(28, 28, 30);
+            muted = Color.rgb(99, 99, 104);
+            accent = Color.rgb(10, 132, 255);
+            accentSoft = Color.rgb(222, 239, 255);
+            onAccent = Color.WHITE;
+            danger = Color.rgb(205, 38, 47);
         }
     }
 

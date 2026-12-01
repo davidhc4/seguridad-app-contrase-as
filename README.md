@@ -21,8 +21,9 @@ El APK se genera en `app/build/outputs/apk/debug/app-debug.apk`. El Wrapper desc
 
 - Crear, editar, borrar, buscar y revelar credenciales desde la bóveda.
 - Generar contraseñas con un generador criptográficamente seguro.
-- Desbloquear con la credencial del dispositivo y biometría cuando esté disponible.
+- Elegir en el primer desbloqueo entre biometría disponible y la credencial segura del dispositivo. Seguridad recuerda la opción después de autenticar correctamente y la ofrece al volver a la app; cancelar mantiene la bóveda bloqueada y no repite el diálogo en bucle.
 - Guardar la bóveda cifrada en almacenamiento privado de la aplicación, excluido de las copias de seguridad de Android.
+- Mostrar **Ajustes** solo después de desbloquear la bóveda; desde ahí se puede abrir con la pestaña inferior o deslizando horizontalmente entre Bóveda y Ajustes. La configuración queda cerrada mientras la bóveda está bloqueada.
 - Cambiar entre apariencia **Claro** y **Oscuro** desde **Ajustes → Apariencia**; la selección persiste entre reinicios. La primera apertura sigue el tema del sistema hasta que eliges un modo.
 - Ver en **Ajustes → Acerca de** el distintivo compartido de Bolsillo y Placas, el nombre de la app y la versión instalada.
 - Ofrecer el servicio oficial de Autocompletar de Android para guardar, actualizar y rellenar credenciales en aplicaciones nativas compatibles y en dominios HTTPS reconocidos por Chrome del sistema.
@@ -31,8 +32,8 @@ El uso de Autocompletar depende de que el usuario habilite Seguridad como servic
 
 ## Primera configuración
 
-1. Configura un bloqueo de pantalla seguro (PIN, patrón o contraseña), instala el APK y abre Seguridad.
-2. En **Ajustes → Autorrelleno**, pulsa **Activar Autorrelleno** y selecciona la app en los ajustes de Android; también puedes elegir Seguridad desde **Ajustes → Contraseñas y cuentas → Servicio de autorrelleno**. Los nombres del menú varían según el fabricante.
+1. Configura un bloqueo de pantalla seguro (PIN, patrón o contraseña), instala el APK y abre Seguridad. En el primer desbloqueo, elige un método disponible y autentícate; la app lo recordará solo después de validar la identidad. Si cancelas, la bóveda permanece bloqueada y puedes volver a intentarlo manualmente.
+2. Desbloquea la bóveda y abre **Ajustes → Autorrelleno**. Pulsa **Activar Autorrelleno** y selecciona la app en los ajustes de Android; también puedes elegir Seguridad desde **Ajustes → Contraseñas y cuentas → Servicio de autorrelleno**. Los nombres del menú varían según el fabricante.
 3. En Chrome preinstalado versión 135 o posterior, abre **⋮ → Configuración → Servicios de Autocompletar → Autocompletar con otro servicio**, elige Seguridad y reinicia Chrome si lo solicita. Consulta la [ayuda oficial de Chrome](https://support.google.com/chrome/answer/142893/).
 4. Para probar el APK de depuración, usa credenciales ficticias.
 
@@ -48,13 +49,13 @@ Una actualización firmada con la misma clave y el mismo `applicationId` conserv
 
 ### Publicación para mantenedores
 
-Para cada versión, incrementa tanto `versionName` como `versionCode` en `app/build.gradle` y crea en `main` la etiqueta estable coincidente (por ejemplo, `v1.2.0` para el código actual). Desde la rama `main`, despacha **Android build and release** con el input `tag` exacto. El flujo comprueba que la etiqueta pertenezca a `main` y que el APK tenga el paquete, versión, código y certificado de firma esperados; publica `seguridad-<tag>.apk` y su archivo `.sha256`.
+Para cada versión, incrementa tanto `versionName` como `versionCode` en `app/build.gradle` (esta versión configura `1.3.0` / `4`) y crea en `main` la etiqueta estable coincidente (`v1.3.0`). Desde la rama `main`, despacha **Android build and release** con el input `tag` exacto. El flujo comprueba que la etiqueta pertenezca a `main` y que el APK tenga el paquete, versión, código y certificado de firma esperados; publica `seguridad-<tag>.apk` y su archivo `.sha256`.
 
 El flujo puede construir y firmar el APK con los secretos de Actions `ANDROID_RELEASE_KEYSTORE_BASE64` y `ANDROID_RELEASE_KEYSTORE_PASSWORD` (alias fijo `seguridad-release`). Como alternativa, puedes pasar el input opcional `apk_ref` con el valor exacto `release-apks/<tag>` y guardar el APK ya firmado como `seguridad-<tag>.apk` en la raíz de esa rama pública de staging. Esa ruta no necesita la clave privada en GitHub; el flujo verifica el APK contra la huella de firma fijada antes de publicarlo. Mantén la misma clave para las actualizaciones futuras y no la guardes en el repositorio.
 
 ## Verificación
 
-En esta versión, `./gradlew --no-daemon assembleDebug lintDebug assembleRelease lintRelease` completó correctamente. Los APKs de depuración y release declaran `com.davidhc4.seguridad`, `versionName` `1.2.0` y `versionCode` `3`; el APK release está firmado con el certificado de Seguridad fijado para las actualizaciones. Cada variante reporta 10 advertencias de lint, sin errores.
+Para la versión publicada `1.2.0`, `./gradlew --no-daemon assembleDebug lintDebug assembleRelease lintRelease` completó correctamente. Sus APKs declaran `com.davidhc4.seguridad`, `versionName` `1.2.0` y `versionCode` `3`; el APK release está firmado con el certificado de Seguridad fijado para las actualizaciones. Cada variante reporta 10 advertencias de lint, sin errores.
 
 La [prueba de interfaz en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46701792845) comprobó el acceso a Ajustes, el distintivo y la versión en Acerca de, y que cada tema se conserva al volver a abrir la app. La prueba usó una imagen AOSP y cubrió los ajustes de apariencia.
 
@@ -63,7 +64,7 @@ La [prueba de interfaz en Android 11 (API 30)](https://github.com/davidhc4/segur
 Para aceptar una versión en un dispositivo Android 8.0 o posterior, ejecutar y registrar estos casos con una aplicación de prueba nativa que exponga hints de Autocompletar y con el Chrome preinstalado del dispositivo. El llenado web usa el esquema reportado por Android y solo está disponible desde Android 9 (API 28); la bóveda y Autocompletar nativo admiten Android 8 (API 26):
 
 1. Habilitar Seguridad en Ajustes de Android → Contraseñas y cuentas/Autocompletar (el nombre del menú varía según el fabricante). Crear una clave con etiqueta, usuario y contraseña; cerrarla y volver a abrirla; confirmar búsqueda, edición, revelado y borrado.
-2. Bloquear el acceso y probar autenticación con PIN/patrón/contraseña del dispositivo y, si está configurada, biometría. Repetir cancelando o fallando la autenticación y comprobar que no se revela ni rellena ningún secreto.
+2. En la primera apertura, probar el selector de método con credencial del dispositivo y, si está disponible, biometría. Comprobar que la selección solo se recuerda tras autenticar correctamente y que se propone tras reiniciar la app. Cancelar cada diálogo y verificar que la bóveda permanece bloqueada y la app no vuelve a abrir el diálogo automáticamente.
 3. En **Ajustes → Apariencia**, cambiar entre **Claro** y **Oscuro**, cerrar y volver a abrir la app, y comprobar que la selección queda guardada. En **Acerca de**, comprobar el distintivo compartido y la versión instalada.
 4. Generar varias contraseñas y confirmar longitud y mezcla de caracteres, sin esperar un patrón de caracteres idéntico entre ejecuciones.
 5. En un formulario nativo compatible, guardar una credencial mediante el aviso del sistema y confirmar que luego puede rellenarse; enviar una contraseña cambiada y confirmar actualización. Probar también una aplicación/contexto que no declare campos compatibles y comprobar que no aparece una sugerencia.

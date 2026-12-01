@@ -15,7 +15,6 @@ import android.widget.TextView;
 /** Settings screen content, built without an extra UI dependency. */
 public final class SettingsPanel {
     public interface Listener {
-        void onBack();
         void onThemeChanged();
         void onEnableAutofill();
         void onCheckUpdates();
@@ -42,21 +41,8 @@ public final class SettingsPanel {
         content.setPadding(dp(20), dp(12), dp(20), dp(28));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
 
-        LinearLayout top = new LinearLayout(context);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back = text("‹", 32, palette.text, true);
-        back.setGravity(Gravity.CENTER);
-        back.setContentDescription("Volver");
-        back.setBackground(drawable(palette.raised, palette.border, 16));
-        top.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        back.setOnClickListener(v -> listener.onBack());
-        TextView title = text("Ajustes", 25, palette.text, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-2, -2);
-        titleParams.leftMargin = dp(14);
-        top.addView(title, titleParams);
-        content.addView(top);
-        addSpace(content, 24);
-
+        addSectionTitle(content, "Ajustes", "");
+        addSpace(content, 18);
         addSectionTitle(content, "Apariencia", "");
         LinearLayout options = new LinearLayout(context);
         options.setOrientation(LinearLayout.HORIZONTAL);

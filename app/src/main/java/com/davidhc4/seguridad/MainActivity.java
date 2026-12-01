@@ -3,6 +3,7 @@ package com.davidhc4.seguridad;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Fragment;
+import android.animation.ValueAnimator;
 import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.ActivityNotFoundException;
@@ -38,7 +39,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String UPDATE_FRAGMENT_TAG = "release_update_worker";
     private static final int INSTALL_SETTINGS_REQUEST = 7702;
-    private static final int SCREEN_NO_LOCK=0, SCREEN_LOCKED=1, SCREEN_VAULT=2, SCREEN_SETTINGS=3;
+    private static final int SCREEN_NO_LOCK=0, SCREEN_LOCKED=1, SCREEN_TABS=2;
+    private static final int TAB_VAULT=0, TAB_SETTINGS=1;
     private ThemePalette palette;
     private Vault vault;
     private DeviceAuth deviceAuth;
@@ -57,7 +59,12 @@ public class MainActivity extends Activity {
     private int lastUpdateState;
     private AlertDialog updateProgress;
     private int screen = SCREEN_LOCKED;
-    private int settingsReturnScreen = SCREEN_LOCKED;
+    private int selectedTab = TAB_VAULT;
+    private FrameLayout tabHost;
+    private View vaultTabView, settingsTabView;
+    private View navVaultItem, navSettingsItem;
+    private float swipeDownX, swipeDownY;
+    private boolean promptAttemptedThisForeground;
     private TextView entryCount;
 
     @Override public void onCreate(Bundle state) {
@@ -87,19 +94,20 @@ public class MainActivity extends Activity {
         super.onResume();
         activityResumed = true;
         if (updateFragment == null) updateFragment = (UpdateFragment) getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
-        if (updateFragment != null && !pendingInstallAfterSettings && !installerLaunched) updateFragment.dispatchPending();
-        if (screen == SCREEN_SETTINGS) {
-            if (!DeviceAuth.hasSecureLock(this)) unlocked = false;
-            return;
-        }
         if (!DeviceAuth.hasSecureLock(this)) { unlocked = false; showNoLock(); }
-        else if (vault == null) { vault = new Vault(this); showLocked(); }
-        else if (lockOnResume && !authInProgress) { lockOnResume = false; unlocked = false; showLocked(); }
+        else {
+            if (vault == null) vault = new Vault(this);
+            if (unlocked && screen == SCREEN_TABS) return;
+            if (screen != SCREEN_LOCKED || lockOnResume) showLocked();
+            lockOnResume = false;
+            maybeAutoPrompt();
+        }
     }
 
     @Override protected void onPause() {
         activityResumed = false;
         super.onPause();
+        if(!authInProgress)promptAttemptedThisForeground=false;
         if (unlocked && !authInProgress) {
             unlocked = false;
             lockOnResume = true;
@@ -109,6 +117,8 @@ public class MainActivity extends Activity {
             for (AlertDialog dialog : new ArrayList<>(secretDialogs)) if (dialog.isShowing()) dialog.dismiss();
             secretDialogs.clear();
             if (list != null) list.removeAllViews();
+            tabHost=null;vaultTabView=null;settingsTabView=null;navVaultItem=null;navSettingsItem=null;
+            showLocked();
         }
         for (AlertDialog dialog : new ArrayList<>(activeDialogs)) if (dialog.isShowing()) dialog.dismiss();
         activeDialogs.clear();
@@ -138,14 +148,26 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (screen == SCREEN_SETTINGS) {
-            if (settingsReturnScreen == SCREEN_VAULT && unlocked && DeviceAuth.hasSecureLock(this)) showVault();
-            else if (!DeviceAuth.hasSecureLock(this)) showNoLock();
-            else showLocked();
-            lockOnResume=false;
+        if (screen == SCREEN_TABS && selectedTab == TAB_SETTINGS) {
+            selectTab(TAB_VAULT,true);
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (unlocked && screen == SCREEN_TABS) {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                swipeDownX=event.getX();swipeDownY=event.getY();
+            } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                float dx=event.getX()-swipeDownX,dy=event.getY()-swipeDownY;
+                if (Math.abs(dx)>dp(96) && Math.abs(dy)<dp(64)) {
+                    int target=dx<0?TAB_SETTINGS:TAB_VAULT;
+                    if(target!=selectedTab) { selectTab(target,true); return true; }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     private void showNoLock() {
@@ -169,53 +191,28 @@ public class MainActivity extends Activity {
         content.addView(secureCard,new LinearLayout.LayoutParams(-1,-2));
         addSpace(content, dp(18));
         button(content, "Abrir ajustes de seguridad", palette.accent, () -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
-        root.addView(navBar(SCREEN_NO_LOCK));
-    }
-
-    private void openSettings() {
-        settingsReturnScreen = screen;
-        showSettings();
     }
 
     private void showSettings() {
-        if(list!=null)list.removeAllViews();
-        query="";
-        screen = SCREEN_SETTINGS;
-        base();
-        SettingsPanel panel = new SettingsPanel(this, palette, new SettingsPanel.Listener() {
-            @Override public void onBack() {
-                if (settingsReturnScreen == SCREEN_VAULT && unlocked && DeviceAuth.hasSecureLock(MainActivity.this)) showVault();
-                else if (!DeviceAuth.hasSecureLock(MainActivity.this)) showNoLock();
-                else showLocked();
-                lockOnResume=false;
-            }
-            @Override public void onThemeChanged() {
-                palette = ThemePalette.load(MainActivity.this);
-                palette.applyTheme(MainActivity.this);
-                palette.applyWindow(MainActivity.this);
-                showSettings();
-            }
-            @Override public void onEnableAutofill() { enableAutofill(); }
-            @Override public void onCheckUpdates() { checkForUpdates(); }
-        });
-        root.addView(panel.create(), new LinearLayout.LayoutParams(-1,0,1));
+        selectTab(TAB_SETTINGS,true);
     }
 
-    private LinearLayout navBar(int selectedScreen) {
+    private LinearLayout navBar() {
         LinearLayout bar=row();bar.setGravity(Gravity.CENTER);bar.setPadding(dp(6),dp(6),dp(6),dp(6));
-        bar.setBackground(round(palette.surface,dp(20),palette.border));
-        bar.addView(navItem("key","Bóveda",selectedScreen!=SCREEN_SETTINGS,()->{
-            if (!DeviceAuth.hasSecureLock(this)) showNoLock(); else if (unlocked) showVault(); else showLocked();
-        }),new LinearLayout.LayoutParams(0,dp(52),1));
-        bar.addView(navItem("settings","Ajustes",selectedScreen==SCREEN_SETTINGS,this::openSettings),new LinearLayout.LayoutParams(0,dp(52),1));
+        bar.setBackground(round(palette.surface,dp(32),palette.border));bar.setElevation(dp(4));
+        navVaultItem=navItem("key","Bóveda",TAB_VAULT,()->selectTab(TAB_VAULT,true));
+        navSettingsItem=navItem("settings","Ajustes",TAB_SETTINGS,()->selectTab(TAB_SETTINGS,true));
+        bar.addView(navVaultItem,new LinearLayout.LayoutParams(0,dp(54),1));
+        bar.addView(navSettingsItem,new LinearLayout.LayoutParams(0,dp(54),1));
         return bar;
     }
 
-    private View navItem(String icon,String text,boolean selected,Runnable action) {
+    private View navItem(String icon,String text,int tab,Runnable action) {
         LinearLayout item=row();item.setGravity(Gravity.CENTER);item.setClickable(true);item.setFocusable(true);
-        item.setBackground(round(selected?palette.accentSoft:Color.TRANSPARENT,dp(15),selected?palette.accentSoft:Color.TRANSPARENT));
-        IconView glyph=new IconView(this,icon,selected?palette.accent:palette.muted);item.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
-        TextView label=label(text,14,selected?palette.accent:palette.muted,selected);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(8);item.addView(label,lp);
+        item.setTag(tab);item.setBackground(round(Color.TRANSPARENT,dp(24),Color.TRANSPARENT));
+        IconView glyph=new IconView(this,icon,palette.muted);item.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
+        TextView label=label(text,14,palette.muted,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(8);item.addView(label,lp);
+        item.setContentDescription(text);item.setSelected(false);
         item.setOnClickListener(v->action.run());return item;
     }
 
@@ -227,7 +224,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout card() {
         LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);view.setPadding(dp(16),dp(16),dp(16),dp(14));
-        view.setBackground(round(palette.surface,dp(19),palette.border));return view;
+        view.setBackground(round(palette.surface,dp(22),palette.border));return view;
     }
 
     private ScrollView contentScroll() {
@@ -275,7 +272,7 @@ public class MainActivity extends Activity {
     }
 
     private void searchBar() {
-        LinearLayout box=row();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(14),0,dp(14),0);box.setBackground(round(palette.surface,dp(16),palette.border));
+        LinearLayout box=row();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(14),0,dp(14),0);box.setBackground(round(palette.surface,dp(18),palette.border));
         box.addView(new IconView(this,"search",palette.muted),new LinearLayout.LayoutParams(dp(20),dp(20)));
         search=new EditText(this);search.setSingleLine(true);search.setHint("Buscar en tus claves");search.setHintTextColor(palette.muted);search.setTextColor(palette.text);search.setTextSize(15);
         search.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);search.setImeOptions(search.getImeOptions()|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);search.setBackgroundColor(Color.TRANSPARENT);search.setSaveEnabled(false);search.setPadding(dp(12),dp(12),0,dp(12));search.setText(query);
@@ -295,37 +292,93 @@ public class MainActivity extends Activity {
 
     private void showLocked() {
         screen = SCREEN_LOCKED;
+        selectedTab=TAB_VAULT;
+        tabHost=null;vaultTabView=null;settingsTabView=null;navVaultItem=null;navSettingsItem=null;
         base();
         root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
         content.addView(brandHeader());
-        addSpace(content, dp(52));
+        addSpace(content, dp(42));
         content.addView(iconBadge("lock"),new LinearLayout.LayoutParams(dp(62),dp(62)));
         addSpace(content, dp(24));
-        addText(content, "Bóveda protegida", 30, palette.text, true, Gravity.START);
-        addText(content, "Desbloquea para ver tus claves guardadas.", 16, palette.muted, false, Gravity.START);
+        DeviceAuth.Method preferred=deviceAuth.preferredMethod();
+        boolean biometrics=deviceAuth.biometricAvailable();
+        boolean needsChange=preferred==DeviceAuth.Method.BIOMETRIC&&!biometrics;
+        addText(content, preferred==null?"Elige cómo desbloquear":needsChange?"La biometría no está disponible":"Bóveda protegida", 28, palette.text, true, Gravity.START);
+        addText(content, needsChange?"Elige otro método para volver a entrar.":preferred==null?"Tu elección se recordará para los próximos accesos.":"Confirma tu identidad para ver tus claves.", 15, palette.muted, false, Gravity.START);
         addSpace(content, dp(28));
-        button(content, "Desbloquear", palette.accent, this::authenticate);
-        addSpace(content, dp(10));
-        secondaryButton(content, "Usar PIN o patrón", this::credentialAuth);
-        root.addView(navBar(SCREEN_LOCKED));
+        if(needsChange){
+            button(content,"Cambiar método",palette.accent,this::showMethodChooser);
+            addSpace(content,dp(10));
+            secondaryButton(content,"Usar PIN o patrón",()->beginAuthentication(DeviceAuth.Method.CREDENTIAL));
+        } else if(preferred==null){
+            if(biometrics){button(content,"Elegir biometría",palette.accent,()->beginAuthentication(DeviceAuth.Method.BIOMETRIC));addSpace(content,dp(10));}
+            secondaryButton(content,"Elegir PIN o patrón",()->beginAuthentication(DeviceAuth.Method.CREDENTIAL));
+        } else {
+            DeviceAuth.Method alternate=preferred==DeviceAuth.Method.BIOMETRIC?DeviceAuth.Method.CREDENTIAL:DeviceAuth.Method.BIOMETRIC;
+            if(preferred==DeviceAuth.Method.CREDENTIAL||biometrics){
+                button(content,preferred==DeviceAuth.Method.CREDENTIAL?"Desbloquear con PIN":"Desbloquear con biometría",palette.accent,()->beginAuthentication(preferred));
+            }
+            if(alternate==DeviceAuth.Method.CREDENTIAL||biometrics){
+                addSpace(content,dp(10));
+                secondaryButton(content,alternate==DeviceAuth.Method.CREDENTIAL?"Usar PIN o patrón":"Usar biometría",()->beginAuthentication(alternate));
+            } else {
+                addSpace(content,dp(10));secondaryButton(content,"Cambiar método",this::showMethodChooser);
+            }
+        }
     }
 
-    private void authenticate() {
-        authInProgress = true;
-        deviceAuth.authenticate(ok -> { authInProgress = false; if (ok) { unlocked = true; lockOnResume = false; showVault(); }
-            else showLocked(); });
+    private void showMethodChooser() {
+        java.util.ArrayList<DeviceAuth.Method> methods=new java.util.ArrayList<>();
+        java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+        if(deviceAuth.biometricAvailable()){methods.add(DeviceAuth.Method.BIOMETRIC);labels.add("Biometría");}
+        methods.add(DeviceAuth.Method.CREDENTIAL);labels.add("PIN, patrón o contraseña");
+        new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Elegir método de acceso")
+                .setItems(labels.toArray(new String[0]),(dialog,which)->beginAuthentication(methods.get(which)))
+                .setNegativeButton("Cancelar",null).show();
     }
-    private void credentialAuth() {
-        if (!DeviceAuth.hasSecureLock(this)) { showNoLock(); return; }
-        try { deviceAuth.requestDeviceCredential(ok -> { authInProgress = false; if(ok){unlocked=true;lockOnResume=false;showVault();}else showLocked(); }); authInProgress=true; }
-        catch (Exception e) { authInProgress=false; Toast.makeText(this,"No se pudo abrir la verificación del dispositivo",Toast.LENGTH_SHORT).show(); }
+
+    private void maybeAutoPrompt() {
+        if(authInProgress||unlocked||screen!=SCREEN_LOCKED||promptAttemptedThisForeground||pendingInstallAfterSettings)return;
+        DeviceAuth.Method preferred=deviceAuth.preferredMethod();
+        if(preferred==null)return;
+        if(preferred==DeviceAuth.Method.BIOMETRIC&&!deviceAuth.biometricAvailable())return;
+        promptAttemptedThisForeground=true;
+        beginAuthentication(preferred);
+    }
+
+    private void beginAuthentication(DeviceAuth.Method method) {
+        if(authInProgress)return;
+        if(!DeviceAuth.hasSecureLock(this)){showNoLock();return;}
+        promptAttemptedThisForeground=true;
+        authInProgress=true;
+        deviceAuth.authenticate(method,ok->{
+            authInProgress=false;
+            if(ok){
+                deviceAuth.remember(method);
+                unlocked=true;lockOnResume=false;selectedTab=TAB_VAULT;
+                showVault();
+                if(updateFragment!=null&&!installerLaunched)updateFragment.dispatchPending();
+            } else {unlocked=false;showLocked();}
+        });
     }
 
     private void showVault() {
         if (!unlocked) { showLocked(); return; }
-        screen = SCREEN_VAULT;
+        screen = SCREEN_TABS;
+        query="";
         base();
-        root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
+        tabHost=new FrameLayout(this);
+        vaultTabView=buildVaultTab();
+        settingsTabView=buildSettingsPage();
+        tabHost.addView(vaultTabView,new FrameLayout.LayoutParams(-1,-1));
+        tabHost.addView(settingsTabView,new FrameLayout.LayoutParams(-1,-1));
+        root.addView(tabHost,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(navBar());
+        selectTab(selectedTab,false);
+    }
+
+    private View buildVaultTab() {
+        ScrollView scroll=contentScroll();
         LinearLayout top=brandHeader();
         View add=iconTextAction("add","Nueva clave",()->editEntry(null));
         top.addView(add,new LinearLayout.LayoutParams(-2,dp(46)));
@@ -343,7 +396,51 @@ public class MainActivity extends Activity {
         addSpace(content,dp(14));
         list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);content.addView(list);
         populate();
-        root.addView(navBar(SCREEN_VAULT));
+        return scroll;
+    }
+
+    private View buildSettingsPage() {
+        return new SettingsPanel(this,palette,new SettingsPanel.Listener(){
+            @Override public void onThemeChanged(){
+                palette=ThemePalette.load(MainActivity.this);
+                palette.applyTheme(MainActivity.this);palette.applyWindow(MainActivity.this);
+                int keep=selectedTab;showVault();selectTab(keep,false);
+            }
+            @Override public void onEnableAutofill(){enableAutofill();}
+            @Override public void onCheckUpdates(){checkForUpdates();}
+        }).create();
+    }
+
+    private void selectTab(int tab,boolean animate) {
+        if(!unlocked||screen!=SCREEN_TABS||tabHost==null)return;
+        int oldTab=selectedTab;
+        selectedTab=tab==TAB_SETTINGS?TAB_SETTINGS:TAB_VAULT;
+        View next=selectedTab==TAB_SETTINGS?settingsTabView:vaultTabView;
+        View previous=selectedTab==TAB_SETTINGS?vaultTabView:settingsTabView;
+        if(oldTab==selectedTab&&next.getVisibility()==View.VISIBLE&&previous.getVisibility()==View.GONE){
+            updateNavItem(navVaultItem,selectedTab==TAB_VAULT);updateNavItem(navSettingsItem,selectedTab==TAB_SETTINGS);return;
+        }
+        previous.setVisibility(View.GONE);previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        next.setVisibility(View.VISIBLE);next.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        next.setAlpha(1f);next.setTranslationX(0f);
+        if(animate&&oldTab!=selectedTab&&ValueAnimator.areAnimatorsEnabled()){
+            next.setTranslationX((selectedTab>oldTab?1:-1)*dp(28));next.setAlpha(.88f);
+            next.animate().translationX(0).alpha(1f).setDuration(240).start();
+        }
+        updateNavItem(navVaultItem,selectedTab==TAB_VAULT);
+        updateNavItem(navSettingsItem,selectedTab==TAB_SETTINGS);
+    }
+
+    private void updateNavItem(View item,boolean selected) {
+        if(item==null)return;
+        item.setSelected(selected);
+        item.setContentDescription((item==navSettingsItem?"Ajustes":"Bóveda")+(selected?", seleccionada":""));
+        item.setBackground(round(selected?palette.accentSoft:Color.TRANSPARENT,dp(24),selected?palette.accentSoft:Color.TRANSPARENT));
+        if(item instanceof LinearLayout && ((LinearLayout)item).getChildCount()>1){
+            LinearLayout row=(LinearLayout)item;
+            ((IconView)row.getChildAt(0)).setTint(selected?palette.accent:palette.muted);
+            TextView text=(TextView)row.getChildAt(1);text.setTextColor(selected?palette.accent:palette.muted);text.setTypeface(Typeface.DEFAULT,selected?Typeface.BOLD:Typeface.NORMAL);
+        }
     }
 
     private void populate() {
@@ -442,7 +539,7 @@ public class MainActivity extends Activity {
     }
 
     private void onUpdateState(int state, ReleaseUpdater.Release release, File apk, String error) {
-        if (!activityResumed || isFinishing()) return;
+        if (!activityResumed || isFinishing() || !unlocked || screen != SCREEN_TABS) return;
         if (lastUpdateState == state) return;
         lastUpdateState = state;
         if (updateProgress != null && updateProgress.isShowing()) updateProgress.dismiss();
@@ -692,6 +789,7 @@ public class MainActivity extends Activity {
         private final String name;
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         IconView(Context context,String name,int color){super(context);this.name=name;paint.setColor(color);paint.setStrokeWidth(2f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);}
+        void setTint(int color){paint.setColor(color);invalidate();}
         @Override protected void onDraw(Canvas canvas){
             super.onDraw(canvas);float w=getWidth(),h=getHeight(),s=Math.min(w,h),cx=w/2f,cy=h/2f,u=s/24f;canvas.save();canvas.translate(cx-12*u,cy-12*u);canvas.scale(u,u);
             switch(name){
