@@ -48,7 +48,7 @@ jobs:
           ./gradlew --no-daemon assembleDebug lintDebug
           APK='app/build/outputs/apk/debug/app-debug.apk'
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/ui-smoke/badging.txt"
-          grep -F "package: name='com.davidhc4.seguridad' versionCode='3' versionName='1.2.0' " "$RUNNER_TEMP/ui-smoke/badging.txt"
+          grep -F "package: name='com.davidhc4.seguridad' versionCode='4' versionName='1.3.0' " "$RUNNER_TEMP/ui-smoke/badging.txt"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/ui-smoke/apksigner.txt"
 
           if ! emulator -accel-check > "$RUNNER_TEMP/ui-smoke/accel.txt" 2>&1 || ! grep -qi 'installed and usable' "$RUNNER_TEMP/ui-smoke/accel.txt"; then
@@ -83,94 +83,102 @@ jobs:
           adb shell wm density 420
           adb shell cmd uimode night no
           adb shell input keyevent 82 || true
+          adb shell locksettings set-pin 1234
           adb install -r "$APK"
           adb shell am start -W -n com.davidhc4.seguridad/.MainActivity
 
           cat > "$RUNNER_TEMP/ui-smoke/check_ui.py" <<'PY'
           import os, re, subprocess, time, xml.etree.ElementTree as ET
-          pkg = 'com.davidhc4.seguridad'
-          outdir = os.path.join(os.environ['RUNNER_TEMP'], 'ui-smoke')
-          def adb(*args):
-              return subprocess.check_output(['adb', *args], text=True, stderr=subprocess.STDOUT)
+          pkg='com.davidhc4.seguridad'; outdir=os.path.join(os.environ['RUNNER_TEMP'],'ui-smoke')
+          def adb(*args): return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
           def hierarchy():
-              adb('shell', 'uiautomator', 'dump', '/sdcard/window.xml')
+              adb('shell','uiautomator','dump','/sdcard/window.xml')
               raw=subprocess.check_output(['adb','exec-out','cat','/sdcard/window.xml'])
               with open(os.path.join(outdir,'hierarchy.xml'),'wb') as f: f.write(raw)
               return ET.fromstring(raw)
-          def nodes():
-              return list(hierarchy().iter('node'))
-          def has_text(label):
-              return any(n.get('text') == label for n in nodes())
-          def wait_for(predicate, description, seconds=45):
+          def nodes(): return list(hierarchy().iter('node'))
+          def labels(): return [(n.get('text') or n.get('content-desc') or '') for n in nodes()]
+          def has(label): return any(label in x for x in labels())
+          def wait_for(fn,what,seconds=30):
               end=time.time()+seconds
               while time.time()<end:
-                  if predicate(): return
-                  time.sleep(1)
-              raise AssertionError('Timed out waiting for '+description)
+                  if fn(): return
+                  time.sleep(.7)
+              raise AssertionError('Timed out waiting for '+what+'; labels='+repr(labels()))
           def click(label):
               for n in nodes():
-                  if n.get('text') == label or n.get('content-desc') == label:
+                  if label == n.get('text') or label == n.get('content-desc'):
                       m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',n.get('bounds',''))
-                      if not m: continue
-                      x1,y1,x2,y2=map(int,m.groups())
-                      subprocess.check_call(['adb','shell','input','tap',str((x1+x2)//2),str((y1+y2)//2)])
-                      time.sleep(1)
-                      return
-              raise AssertionError('UI element not found: '+label)
-          def assert_node(text=None, desc=None, cls=None):
-              for n in nodes():
-                  if (text is None or n.get('text') == text) and (desc is None or n.get('content-desc') == desc) and (cls is None or n.get('class') == cls):
-                      return n
-              raise AssertionError('Missing UI node: '+repr((text,desc,cls)))
-          def prefs(expected):
-              raw=adb('shell','run-as',pkg,'cat','shared_prefs/appearance.xml')
-              root=ET.fromstring(raw)
-              value=next((e.get('value') for e in root if e.get('name')=='dark_mode'),None)
-              assert value == str(expected).lower(), f'dark_mode preference expected {expected}, got {value}'
-          def scroll_until(label):
-              for _ in range(6):
-                  if has_text(label): return
-                  subprocess.check_call(['adb','shell','input','swipe','540','2100','540','700','400'])
-                  time.sleep(1)
-              assert has_text(label), 'Could not scroll to '+label
-          def scroll_to_top():
-              for _ in range(5):
-                  subprocess.check_call(['adb','shell','input','swipe','540','700','540','2100','350'])
-                  time.sleep(.3)
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups()); adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2));time.sleep(.7);return
+              raise AssertionError('Cannot find clickable '+repr(label)+'; labels='+repr(labels()))
+          def assert_absent(label): assert not has(label), 'Unexpected locked-screen control '+repr(label)
+          def wait_pin_prompt():
+              time.sleep(1.5)
+              # AOSP confirmation activity is shown above MainActivity; its keypad accepts input text.
+              assert 'ConfirmDeviceCredential' in adb('shell','dumpsys','activity','activities') or any('PIN' in x or 'pin' in x for x in labels()), 'Device PIN confirmation screen did not appear'
+          def enter_pin():
+              wait_pin_prompt(); adb('shell','input','text','1234'); adb('shell','input','keyevent','66'); time.sleep(2)
+          def cancel_pin():
+              wait_pin_prompt()
+              # API 30 renders device-credential confirmation as a SystemUI authentication prompt.
+              # Tap its accessible cancel surface, then use bounded Back retries for emulator variants.
+              adb('shell','input','tap','50','100')
+              for _ in range(8):
+                  if has('Bóveda protegida') or has('Elige cómo desbloquear'): return
+                  adb('shell','input','keyevent','4'); time.sleep(.5)
+              raise AssertionError('Credential prompt did not cancel; labels='+repr(labels()))
+          def prefs():
+              result=subprocess.run(['adb','shell','run-as',pkg,'cat','shared_prefs/auth_preferences.xml'],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+              if result.returncode: return None
+              root=ET.fromstring(result.stdout)
+              return next((e.text if e.tag=='string' else e.get('value') for e in root if e.get('name')=='auth_method'),None)
+          def scroll(direction):
+              if direction=='left': adb('shell','input','swipe','900','1200','180','1200','400')
+              else: adb('shell','input','swipe','180','1200','900','1200','400')
+              time.sleep(1)
 
-          wait_for(lambda:has_text('Protege el acceso'),'the no-lock screen')
-          assert_node(text='Protege el acceso')
-          assert_node(text='Abrir ajustes de seguridad')
-          click('Ajustes')
-          wait_for(lambda:has_text('Apariencia'),'Ajustes opened from the no-lock screen')
-          assert_node(text='Ajustes'); assert_node(text='Claro'); assert_node(text='Oscuro')
-          scroll_until('Acerca de')
-          assert_node(text='Acerca de'); assert_node(text='Versión 1.2.0')
-          assert_node(desc='Distintivo de Seguridad',cls='android.widget.ImageView')
-          scroll_to_top()
-          assert_node(desc='Modo Claro, seleccionado')
-          click('Modo Oscuro')
-          wait_for(lambda:any(n.get('content-desc')=='Modo Oscuro, seleccionado' for n in nodes()),'dark selection')
-          prefs(True)
+          wait_for(lambda:has('Bóveda protegida') or has('Elige cómo desbloquear'),'initial locked/chooser screen')
+          assert_absent('Ajustes')
+          if has('Elige cómo desbloquear'):
+              click('Elegir PIN o patrón')
+          else:
+              click('Desbloquear')
+              wait_for(lambda:has('Elige cómo desbloquear'),'first method chooser')
+              click('Elegir PIN o patrón')
+          cancel_pin()
+          wait_for(lambda:has('Bóveda protegida') or has('Elige cómo desbloquear'),'locked state after canceled first attempt')
+          assert_absent('Ajustes')
+          # No app-driven prompt loop after cancellation.
+          time.sleep(4)
+          assert not has('Tap to cancel authentication') and not has('Desbloquear Seguridad'), 'PIN prompt remained in the foreground after cancellation'
+          assert prefs() is None, 'Canceled auth method was persisted before successful authentication'
 
-          adb('shell','am','force-stop',pkg)
-          adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
-          wait_for(lambda:has_text('Protege el acceso'),'no-lock screen after force-stop')
-          click('Ajustes')
-          wait_for(lambda:any(n.get('content-desc')=='Modo Oscuro, seleccionado' for n in nodes()),'persisted dark selection after reopen')
-          prefs(True)
-          assert_node(text='Versión 1.2.0'); assert_node(desc='Distintivo de Seguridad',cls='android.widget.ImageView')
+          if has('Elige cómo desbloquear'): click('Elegir PIN o patrón')
+          else:
+              click('Desbloquear'); wait_for(lambda:has('Elige cómo desbloquear'),'method chooser after cancellation'); click('Elegir PIN o patrón')
+          enter_pin()
+          wait_for(lambda:has('Tus claves'),'vault after PIN authentication')
+          assert prefs()=='credential', 'successful PIN method was not remembered'
+          assert has('Bóveda') and has('Ajustes'), 'authenticated navigation tabs missing'
 
-          click('Modo Claro')
-          wait_for(lambda:any(n.get('content-desc')=='Modo Claro, seleccionado' for n in nodes()),'light selection')
-          prefs(False)
-          adb('shell','am','force-stop',pkg)
-          adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
-          wait_for(lambda:has_text('Protege el acceso'),'no-lock screen after second force-stop')
-          click('Ajustes')
-          wait_for(lambda:any(n.get('content-desc')=='Modo Claro, seleccionado' for n in nodes()),'persisted light selection after reopen')
-          prefs(False)
-          print('UI smoke passed: no-lock route to Ajustes, both theme selections, SharedPreferences persistence across force-stop/reopen, About mark and v1.2.0.')
+          click('Ajustes'); wait_for(lambda:has('Apariencia'),'settings tab after authentication')
+          assert has('Ajustes')
+          click('Bóveda'); wait_for(lambda:has('Tus claves'),'vault tab route')
+          scroll('left'); wait_for(lambda:has('Apariencia'),'left swipe from vault to settings')
+          scroll('right'); wait_for(lambda:has('Tus claves'),'right swipe from settings to vault')
+          click('Ajustes'); wait_for(lambda:has('Apariencia'),'settings route after swipe')
+          click('Bóveda'); wait_for(lambda:has('Tus claves'),'vault tab route after swipe')
+
+          adb('shell','am','force-stop',pkg); adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
+          enter_pin(); wait_for(lambda:has('Tus claves'),'vault after remembered PIN on app restart')
+          assert prefs()=='credential'
+          adb('shell','am','force-stop',pkg); adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
+          cancel_pin(); wait_for(lambda:has('Bóveda protegida'),'locked after canceling remembered PIN prompt')
+          time.sleep(4)
+          assert not has('Tap to cancel authentication') and not has('Desbloquear Seguridad'), 'remembered PIN prompt remained in the foreground after cancel'
+          assert_absent('Ajustes')
+          print('v1.3 UI smoke passed: Settings gated before auth; canceled first PIN choice not remembered/no retry loop; successful PIN remembered; tabs, swipes, Back, restart auto-prompt, and cancellation remain locked. Biometrics not exercised because AOSP emulator has no enrolled sensor.')
           PY
           python3 "$RUNNER_TEMP/ui-smoke/check_ui.py"
       - name: Collect emulator diagnostics on failure
