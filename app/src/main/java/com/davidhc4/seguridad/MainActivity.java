@@ -169,7 +169,6 @@ public class MainActivity extends Activity {
         content.addView(secureCard,new LinearLayout.LayoutParams(-1,-2));
         addSpace(content, dp(18));
         button(content, "Abrir ajustes de seguridad", palette.accent, () -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
-        LinearLayout.LayoutParams spacer=new LinearLayout.LayoutParams(1,0,1);root.addView(new View(this),spacer);
         root.addView(navBar(SCREEN_NO_LOCK));
     }
 
