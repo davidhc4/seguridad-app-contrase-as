@@ -25,7 +25,7 @@ El APK se genera en `app/build/outputs/apk/debug/app-debug.apk`. El Wrapper desc
 - Guardar la bóveda cifrada en almacenamiento privado de la aplicación, excluido de las copias de seguridad de Android.
 - Ofrecer el servicio oficial de Autocompletar de Android para guardar, actualizar y rellenar credenciales en aplicaciones nativas compatibles y en dominios HTTPS reconocidos por Chrome del sistema.
 
-El uso de Autocompletar depende de que el usuario habilite Seguridad como servicio de Autocompletar en los ajustes de Android y de que la aplicación de destino exponga campos compatibles. Para otros contextos, las credenciales se gestionan manualmente. Seguridad no usa superposiciones ni necesita conectividad de red.
+El uso de Autocompletar depende de que el usuario habilite Seguridad como servicio de Autocompletar en los ajustes de Android y de que la aplicación de destino exponga campos compatibles. Para otros contextos, las credenciales se gestionan manualmente. Seguridad no usa superposiciones. La bóveda funciona sin conexión; la red solo se usa si pulsas **Buscar actualizaciones**.
 
 ## Primera configuración
 
@@ -35,6 +35,18 @@ El uso de Autocompletar depende de que el usuario habilite Seguridad como servic
 4. Para probar el APK de depuración, usa credenciales ficticias.
 
 Al guardar desde Autocompletar, Seguridad usa como etiqueta visible el nombre de la app o el hostname del sitio. Puedes editar esa etiqueta en la bóveda; las actualizaciones posteriores de esa credencial conservan la etiqueta existente.
+
+## Actualizaciones y versiones
+
+Pulsa **Buscar actualizaciones** para consultar la versión estable más reciente en GitHub. Seguridad verifica que la versión sea posterior y que el APK coincida con su resumen SHA-256, el identificador de la app y el certificado de firma instalado. La descarga, si existe una versión nueva, termina abriendo el instalador de Android; tú decides si continúas. La app no busca ni instala actualizaciones al abrirse.
+
+La página directa de [Lanzamientos de Seguridad](https://github.com/davidhc4/seguridad-app-contrase-as/releases) también permite descargar el APK. La primera versión estable es `v1.1.0` (`versionName` `1.1.0`, `versionCode` `2`), con el archivo `seguridad-v1.1.0.apk`.
+
+Una actualización firmada con la misma clave y el mismo `applicationId` conserva la bóveda cifrada del dispositivo. La versión de depuración usa otra firma y Android no permite actualizarla directamente con el APK estable; Seguridad no migra datos entre firmas. Usa solo datos ficticios en la versión de depuración. Si necesitas conservar alguna clave de una instalación de prueba, recupérala manualmente antes de desinstalarla; no hay migración automática.
+
+### Publicación para mantenedores
+
+Para el flujo automatizado, despacha **Android build and release** desde `main` con la etiqueta exacta `v1.1.0`. El job exige que esa etiqueta apunte a un commit de `main` y coincida con la versión configurada. Requiere los secretos de Actions `ANDROID_RELEASE_KEYSTORE_BASE64` y `ANDROID_RELEASE_KEYSTORE_PASSWORD`; el alias fijo es `seguridad-release`. Mantén la misma clave de firma para todas las versiones y no la guardes en el repositorio. El flujo valida el APK firmado y publica el APK y el archivo `.sha256` como activos de la versión.
 
 ## Verificación
 
@@ -51,6 +63,7 @@ Para aceptar una versión en un dispositivo Android 8.0 o posterior, ejecutar y 
 3. Generar varias contraseñas y confirmar longitud y mezcla de caracteres, sin esperar un patrón de caracteres idéntico entre ejecuciones.
 4. En un formulario nativo compatible, guardar una credencial mediante el aviso del sistema y confirmar que luego puede rellenarse; enviar una contraseña cambiada y confirmar actualización. Probar también una aplicación/contexto que no declare campos compatibles y comprobar que no aparece una sugerencia.
 5. En Chrome preinstalado, probar guardar/actualizar y rellenar en un sitio HTTPS; repetir con otro dominio y confirmar que no hay coincidencia cruzada. Probar HTTP y un contexto ajeno a Chrome y confirmar que no se sugieren credenciales web.
-6. Reiniciar la aplicación y el dispositivo y comprobar persistencia. Revisar que no hay secretos en la interfaz de sugerencias antes de autenticar y que la app sigue funcionando sin red.
+6. Reiniciar la aplicación y el dispositivo y comprobar persistencia. Revisar que no hay secretos en la interfaz de sugerencias antes de autenticar y que la bóveda sigue funcionando sin red.
+7. Confirmar que abrir Seguridad no inicia una consulta de red. Al pulsar **Buscar actualizaciones**, comprobar el estado “al día” y, en una versión de prueba más antigua, la oferta de una release estable válida. Cancelar el instalador y verificar que la versión y la bóveda no cambian; aceptar la actualización firmada y comprobar que la bóveda persiste. Rechazar activos con checksum, etiqueta, paquete, versión o firma inválidos, y probar falta de red.
 
 Registrar modelo, versión/API de Android, navegador, aplicación nativa de prueba y resultado por caso. Esta lista define una verificación pendiente; no indica que estos casos se hayan ejecutado.

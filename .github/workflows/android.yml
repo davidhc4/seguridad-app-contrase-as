@@ -1,8 +1,14 @@
-name: Android build
+name: Android build and release
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag to build and publish (for example v1.1.0)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,11 +25,216 @@ jobs:
       - name: Install Android SDK platform
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses
+          yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Build debug APK
+      - name: Build debug APK and run lint
         run: ./gradlew --no-daemon assembleDebug lintDebug
       - uses: actions/upload-artifact@v4
         with:
           name: seguridad-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: seguridad-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate tag and check out tagged source
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Release tag must use stable vMAJOR.MINOR.PATCH format without leading zeroes.' >&2
+            exit 1
+          fi
+          git fetch --force origin main:refs/remotes/origin/main \
+            "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          git merge-base --is-ancestor "${RELEASE_TAG}^{commit}" origin/main || {
+            echo "${RELEASE_TAG} does not point to a commit on origin/main." >&2
+            exit 1
+          }
+          git checkout --detach "refs/tags/${RELEASE_TAG}"
+      - name: Install Android SDK platform
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Verify release tag matches app version
+        run: ./gradlew --no-daemon "-PreleaseTag=$RELEASE_TAG" :app:verifyReleaseTag
+      - name: Prepare release signing key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_KEYSTORE_BASE64" || {
+            echo 'Missing ANDROID_RELEASE_KEYSTORE_BASE64 secret.' >&2
+            exit 1
+          }
+          test -n "$ANDROID_RELEASE_KEYSTORE_PASSWORD" || {
+            echo 'Missing ANDROID_RELEASE_KEYSTORE_PASSWORD secret.' >&2
+            exit 1
+          }
+          KEYSTORE_PATH="$RUNNER_TEMP/seguridad-release.p12"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "ANDROID_RELEASE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+      - name: Build and lint signed release APK
+        env:
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+      - name: Validate release package and signature
+        id: validate
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          SOURCE_APK='app/build/outputs/apk/release/app-release.apk'
+          APK_NAME="seguridad-${RELEASE_TAG}.apk"
+          APK_PATH="app/build/outputs/apk/release/${APK_NAME}"
+          cp "$SOURCE_APK" "$APK_PATH"
+
+          VERSION_CODE="$(python3 - "$ANDROID_HOME/build-tools/35.0.0/aapt" "$APK_PATH" "$VERSION" <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          aapt, apk, expected_version = sys.argv[1:]
+          with open('app/build/outputs/apk/release/output-metadata.json', encoding='utf-8') as metadata_file:
+              metadata = json.load(metadata_file)
+          if metadata.get('applicationId') != 'com.davidhc4.seguridad':
+              raise SystemExit('Release output metadata has the wrong application id.')
+          elements = metadata.get('elements', [])
+          if len(elements) != 1:
+              raise SystemExit('Expected exactly one release APK output.')
+          element = elements[0]
+          code = element.get('versionCode')
+          if not isinstance(code, int) or code < 1:
+              raise SystemExit('Release output metadata has an invalid version code.')
+          if element.get('versionName') != expected_version:
+              raise SystemExit('Release output metadata version does not match the tag.')
+          if element.get('outputFile') != 'app-release.apk':
+              raise SystemExit('Unexpected release APK output filename.')
+
+          badging = subprocess.check_output([aapt, 'dump', 'badging', apk], text=True)
+          line = next((line for line in badging.splitlines() if line.startswith('package: ')), '')
+          match = re.match(r"package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'(?: |$)", line)
+          if not match or match.groups() != ('com.davidhc4.seguridad', str(code), expected_version):
+              raise SystemExit('Release APK package or version differs from its Gradle output metadata.')
+          print(code)
+          PY
+          )"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_PATH" > "$RUNNER_TEMP/apksigner.txt"
+          CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apksigner.txt" | head -n1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT_SHA256='2e10b581a13d357071a30c2c3fd0eaea8111a3713a5e980a012edfd48e0b55a4'
+          test "$CERT_SHA256" = "$EXPECTED_CERT_SHA256" || {
+            echo 'Release APK signer certificate does not match the pinned Seguridad release key.' >&2
+            exit 1
+          }
+
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+      - name: Create or resume draft release and publish verified assets
+        env:
+          APK_PATH: ${{ steps.validate.outputs.apk_path }}
+          APK_NAME: ${{ steps.validate.outputs.apk_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.validate.outputs.version_code }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXPECTED_VERSION="${RELEASE_TAG#v}"
+          CHECKSUM_NAME="${APK_NAME}.sha256"
+          RELEASE_JSON="$RUNNER_TEMP/release.json"
+          DOWNLOAD_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$DOWNLOAD_DIR"
+
+          RELEASE_EXISTS=false
+          if gh release view "$RELEASE_TAG" --json isDraft,assets > "$RELEASE_JSON" 2>/dev/null; then
+            RELEASE_EXISTS=true
+            IS_DRAFT="$(jq -r '.isDraft' "$RELEASE_JSON")"
+            EXISTING_ASSETS="$(jq -r '.assets[].name' "$RELEASE_JSON")"
+          else
+            IS_DRAFT=true
+            EXISTING_ASSETS=''
+          fi
+
+          APK_PRESENT=false
+          CHECKSUM_PRESENT=false
+          grep -Fxq "$APK_NAME" <<< "$EXISTING_ASSETS" && APK_PRESENT=true || true
+          grep -Fxq "$CHECKSUM_NAME" <<< "$EXISTING_ASSETS" && CHECKSUM_PRESENT=true || true
+          if [[ "$IS_DRAFT" != true && ( "$APK_PRESENT" != true || "$CHECKSUM_PRESENT" != true ) ]]; then
+            echo "Published release $RELEASE_TAG is missing the APK or checksum; refusing to modify it." >&2
+            exit 1
+          fi
+
+          if [[ "$APK_PRESENT" == true ]]; then
+            gh release download "$RELEASE_TAG" --pattern "$APK_NAME" --dir "$DOWNLOAD_DIR"
+            APK_TO_PUBLISH="$DOWNLOAD_DIR/$APK_NAME"
+          else
+            APK_TO_PUBLISH="$APK_PATH"
+            cp "$APK_PATH" "$DOWNLOAD_DIR/$APK_NAME"
+          fi
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_TO_PUBLISH" > "$RUNNER_TEMP/apksigner-existing.txt"
+          CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apksigner-existing.txt" | head -n1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT_SHA256='2e10b581a13d357071a30c2c3fd0eaea8111a3713a5e980a012edfd48e0b55a4'
+          test "$CERT_SHA256" = "$EXPECTED_CERT_SHA256" || {
+            echo 'Release APK signer certificate does not match the pinned Seguridad release key.' >&2
+            exit 1
+          }
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK_TO_PUBLISH" > "$RUNNER_TEMP/published-badging.txt"
+          grep -F "package: name='com.davidhc4.seguridad' versionCode='${EXPECTED_VERSION_CODE}' versionName='${EXPECTED_VERSION}' " "$RUNNER_TEMP/published-badging.txt" >/dev/null || {
+            echo 'Existing release APK package or version does not match the selected tag.' >&2
+            exit 1
+          }
+
+          (cd "$DOWNLOAD_DIR" && sha256sum "$APK_NAME" > "$RUNNER_TEMP/expected-checksum.sha256")
+          if [[ "$CHECKSUM_PRESENT" == true ]]; then
+            gh release download "$RELEASE_TAG" --pattern "$CHECKSUM_NAME" --dir "$DOWNLOAD_DIR"
+            cmp -s "$RUNNER_TEMP/expected-checksum.sha256" "$DOWNLOAD_DIR/$CHECKSUM_NAME" || {
+              echo "Existing checksum $CHECKSUM_NAME does not match its APK." >&2
+              exit 1
+            }
+          elif [[ "$IS_DRAFT" != true ]]; then
+            echo "Published release $RELEASE_TAG is missing $CHECKSUM_NAME; refusing to modify it." >&2
+            exit 1
+          else
+            cp "$RUNNER_TEMP/expected-checksum.sha256" "$DOWNLOAD_DIR/$CHECKSUM_NAME"
+          fi
+
+          if [[ "$IS_DRAFT" == true ]]; then
+            if [[ "$RELEASE_EXISTS" != true ]]; then
+              gh release create "$RELEASE_TAG" --draft --verify-tag \
+                --title "Seguridad $RELEASE_TAG" --generate-notes
+            fi
+            if [[ "$APK_PRESENT" != true ]]; then
+              gh release upload "$RELEASE_TAG" "$APK_PATH"
+            fi
+            if [[ "$CHECKSUM_PRESENT" != true ]]; then
+              gh release upload "$RELEASE_TAG" "$DOWNLOAD_DIR/$CHECKSUM_NAME"
+            fi
+            gh release edit "$RELEASE_TAG" --draft=false
+          else
+            echo "Published release $RELEASE_TAG already has a verified APK and checksum; nothing to change."
+          fi
+      - name: Remove temporary signing key
+        if: always()
+        env:
+          ANDROID_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/seguridad-release.p12
+        run: rm -f "$ANDROID_RELEASE_KEYSTORE_PATH"

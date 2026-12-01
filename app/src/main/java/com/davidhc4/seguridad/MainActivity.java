@@ -2,11 +2,20 @@ package com.davidhc4.seguridad;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Fragment;
+import android.app.ProgressDialog;
+import android.content.Context;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.net.Uri;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -17,9 +26,15 @@ import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Private, local password vault UI. Views are built in code to keep the app dependency-free. */
 public class MainActivity extends Activity {
+    private static final String UPDATE_FRAGMENT_TAG = "release_update_worker";
+    private static final int INSTALL_SETTINGS_REQUEST = 7702;
     private final int ink = Color.rgb(27, 43, 40), muted = Color.rgb(111, 129, 122), green = Color.rgb(25, 106, 78),
             paper = Color.rgb(246, 248, 244), line = Color.rgb(222, 230, 222);
     private Vault vault;
@@ -31,12 +46,29 @@ public class MainActivity extends Activity {
     private final List<AlertDialog> secretDialogs = new ArrayList<>();
     private final List<AlertDialog> activeDialogs = new ArrayList<>();
     private final List<EditText> sensitiveFields = new ArrayList<>();
+    private UpdateFragment updateFragment;
+    private boolean activityResumed;
+    private boolean pendingInstallAfterSettings;
+    private boolean installerLaunched;
+    private String pendingInstallPath;
+    private int lastUpdateState;
+    private AlertDialog updateProgress;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         deviceAuth = new DeviceAuth(this);
+        if (state != null) {
+            pendingInstallAfterSettings = state.getBoolean("pending_install_after_settings", false);
+            installerLaunched = state.getBoolean("installer_launched", false);
+            pendingInstallPath = state.getString("pending_install_path");
+        }
+        Fragment existingWorker = getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
+        if (existingWorker == null) {
+            updateFragment = new UpdateFragment();
+            getFragmentManager().beginTransaction().add(updateFragment, UPDATE_FRAGMENT_TAG).commit();
+        } else updateFragment = (UpdateFragment) existingWorker;
         if (!DeviceAuth.hasSecureLock(this)) { showNoLock(); return; }
         if (vault == null) vault = new Vault(this);
         showLocked();
@@ -44,12 +76,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        activityResumed = true;
+        if (updateFragment == null) updateFragment = (UpdateFragment) getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
+        if (updateFragment != null && !pendingInstallAfterSettings && !installerLaunched) updateFragment.dispatchPending();
         if (!DeviceAuth.hasSecureLock(this)) { unlocked = false; showNoLock(); }
         else if (vault == null) { vault = new Vault(this); showLocked(); }
         else if (lockOnResume && !authInProgress) { lockOnResume = false; unlocked = false; showLocked(); }
     }
 
     @Override protected void onPause() {
+        activityResumed = false;
         super.onPause();
         if (unlocked && !authInProgress) {
             unlocked = false;
@@ -59,15 +95,33 @@ public class MainActivity extends Activity {
             sensitiveFields.clear();
             for (AlertDialog dialog : new ArrayList<>(secretDialogs)) if (dialog.isShowing()) dialog.dismiss();
             secretDialogs.clear();
-            for (AlertDialog dialog : new ArrayList<>(activeDialogs)) if (dialog.isShowing()) dialog.dismiss();
-            activeDialogs.clear();
             if (list != null) list.removeAllViews();
         }
+        for (AlertDialog dialog : new ArrayList<>(activeDialogs)) if (dialog.isShowing()) dialog.dismiss();
+        activeDialogs.clear();
+        lastUpdateState = 0;
+        updateProgress = null;
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean("pending_install_after_settings", pendingInstallAfterSettings);
+        out.putBoolean("installer_launched", installerLaunched);
+        out.putString("pending_install_path", pendingInstallPath);
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (deviceAuth != null && deviceAuth.onActivityResult(req, res)) authInProgress = false;
+        if (req == INSTALL_SETTINGS_REQUEST && pendingInstallAfterSettings) {
+            pendingInstallAfterSettings = false;
+            if (Build.VERSION.SDK_INT >= 26 && getPackageManager().canRequestPackageInstalls()) installDownloadedApk();
+            else {
+                pendingInstallPath = null;
+                if (updateFragment != null) updateFragment.clearStatus();
+                Toast.makeText(this, "No se concedió permiso para solicitar la instalación.", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void showNoLock() {
@@ -77,6 +131,7 @@ public class MainActivity extends Activity {
         addSpace(root, 14); addText(root, "Protege tu dispositivo primero", 24, ink, true, Gravity.CENTER);
         addText(root, "Seguridad necesita un PIN, patrón o contraseña de bloqueo de pantalla para guardar tus claves de forma segura.", 16, muted, false, Gravity.CENTER);
         addSpace(root, 20); button(root, "Abrir ajustes de seguridad", green, () -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
+        addSpace(root, 12); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
     }
 
     private void showLocked() {
@@ -86,6 +141,7 @@ public class MainActivity extends Activity {
         addSpace(root, 22); addText(root, "Seguridad", 32, ink, true, Gravity.CENTER);
         addSpace(root, 35); button(root, "Desbloquear con biometría", green, () -> authenticate());
         addSpace(root, 12); button(root, "Usar PIN o patrón", Color.WHITE, () -> credentialAuth());
+        addSpace(root, 12); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
     }
 
     private void authenticate() {
@@ -121,6 +177,7 @@ public class MainActivity extends Activity {
         TextView autofill=pill("Activar Autorrelleno",Color.WHITE,green); autofill.setOnClickListener(v->enableAutofill());
         LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(0,-2,1); fp.leftMargin=dp(8); footer.addView(autofill,fp);
         root.addView(footer); populate();
+        addSpace(root, 8); button(root, "Buscar actualizaciones", Color.WHITE, this::checkForUpdates);
     }
 
     private void populate() {
@@ -202,6 +259,223 @@ public class MainActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT<26){Toast.makeText(this,"Autorrelleno requiere Android 8 o posterior.",Toast.LENGTH_SHORT).show();return;}
         try {Intent i=new Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE);i.setData(android.net.Uri.parse("package:"+getPackageName()));startActivity(i);}
         catch(Exception e){new AlertDialog.Builder(this).setTitle("Activar autorrelleno").setMessage("Abre Ajustes > Contraseñas y autorrelleno y elige Seguridad como servicio. Android puede no ofrecer el acceso directo en este dispositivo.").setPositiveButton("Abrir ajustes",(d,w)->startActivity(new Intent(Settings.ACTION_SETTINGS))).setNegativeButton("Cerrar",null).show();}
+    }
+
+    private void checkForUpdates() {
+        installerLaunched = false;
+        if (updateFragment == null) updateFragment = (UpdateFragment) getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
+        if (updateFragment == null) { Toast.makeText(this,"No se pudo iniciar la búsqueda.",Toast.LENGTH_SHORT).show(); return; }
+        updateFragment.checkForUpdates();
+    }
+
+    private void onUpdateState(int state, ReleaseUpdater.Release release, File apk, String error) {
+        if (!activityResumed || isFinishing()) return;
+        if (lastUpdateState == state) return;
+        lastUpdateState = state;
+        if (updateProgress != null && updateProgress.isShowing()) updateProgress.dismiss();
+        updateProgress = null;
+        switch (state) {
+            case UpdateFragment.CHECKING:
+                showUpdateProgress("Buscando actualizaciones…");
+                break;
+            case UpdateFragment.CURRENT:
+                showUpdateMessage("No hay actualizaciones nuevas.");
+                updateFragment.clearStatus();
+                break;
+            case UpdateFragment.AVAILABLE:
+                AlertDialog available = new AlertDialog.Builder(this)
+                        .setTitle("Versión " + release.versionName + " disponible")
+                        .setMessage("¿Quieres descargar esta actualización de Seguridad?")
+                        .setNegativeButton("Ahora no", (d,w) -> updateFragment.clearIfState(UpdateFragment.AVAILABLE))
+                        .setPositiveButton("Descargar", (d,w) -> updateFragment.download())
+                        .create();
+                available.setOnCancelListener(d -> updateFragment.clearIfState(UpdateFragment.AVAILABLE));
+                trackUpdateDialog(available); available.show();
+                break;
+            case UpdateFragment.DOWNLOADING:
+                showUpdateProgress("Descargando y verificando la actualización…");
+                break;
+            case UpdateFragment.DOWNLOADED:
+                AlertDialog ready = new AlertDialog.Builder(this)
+                        .setTitle("Actualización verificada")
+                        .setMessage("Android abrirá el instalador para que confirmes la instalación.")
+                        .setNegativeButton("Cancelar", (d,w) -> updateFragment.clearIfState(UpdateFragment.DOWNLOADED))
+                        .setPositiveButton("Continuar", (d,w) -> beginInstall(apk))
+                        .create();
+                ready.setOnCancelListener(d -> updateFragment.clearIfState(UpdateFragment.DOWNLOADED));
+                trackUpdateDialog(ready); ready.show();
+                break;
+            case UpdateFragment.FAILED:
+                showUpdateMessage(error == null || error.isEmpty()
+                        ? "No se pudo completar la actualización. Inténtalo de nuevo más tarde."
+                        : "No se pudo completar la actualización: " + error);
+                updateFragment.clearStatus();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void showUpdateProgress(String message) {
+        LinearLayout body = new LinearLayout(this); body.setGravity(Gravity.CENTER_VERTICAL); body.setPadding(dp(20),dp(18),dp(20),dp(18));
+        ProgressBar spinner = new ProgressBar(this); body.addView(spinner,new LinearLayout.LayoutParams(dp(36),dp(36)));
+        TextView text = label(message,15,ink,false); text.setPadding(dp(16),0,0,0); body.addView(text);
+        updateProgress = new AlertDialog.Builder(this).setView(body).setCancelable(false).create();
+        trackDialog(updateProgress); updateProgress.show();
+    }
+
+    private void showUpdateMessage(String message) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setMessage(message).setPositiveButton("Aceptar",null).create();
+        trackDialog(dialog); dialog.show();
+    }
+
+    private void trackUpdateDialog(AlertDialog dialog) {
+        activeDialogs.add(dialog);
+        dialog.setOnDismissListener(d -> activeDialogs.remove(dialog));
+    }
+
+    private void beginInstall(File apk) {
+        if (apk == null || !apk.isFile()) { showUpdateMessage("El archivo verificado ya no está disponible. Busca la actualización de nuevo."); return; }
+        try {
+            VerifiedApkProvider.approveAndGetUri(this, apk);
+            pendingInstallPath = apk.getAbsolutePath();
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstallAfterSettings = true;
+                Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(settings, INSTALL_SETTINGS_REQUEST);
+                return;
+            }
+            installDownloadedApk();
+        } catch (Exception e) {
+            pendingInstallAfterSettings = false;
+            showUpdateMessage("No se pudo abrir la instalación. Comprueba los ajustes de instalación de Android.");
+        }
+    }
+
+    private void installDownloadedApk() {
+        if (pendingInstallPath == null) return;
+        try {
+            File apk = new File(pendingInstallPath);
+            Uri uri = VerifiedApkProvider.approveAndGetUri(this, apk);
+            Intent installer = new Intent(Intent.ACTION_VIEW);
+            installer.setDataAndType(uri, "application/vnd.android.package-archive");
+            installer.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ResolveInfo target = getPackageManager().resolveActivity(installer,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY | android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
+            if (target == null || target.activityInfo == null) throw new ActivityNotFoundException();
+            installer.setPackage(target.activityInfo.packageName);
+            startActivity(installer);
+            pendingInstallPath = null;
+            installerLaunched = true;
+        } catch (ActivityNotFoundException e) {
+            showUpdateMessage("No hay un instalador de paquetes disponible en este dispositivo.");
+        } catch (Exception e) {
+            showUpdateMessage("No se pudo abrir el instalador de Android.");
+        }
+    }
+
+    public static final class UpdateFragment extends Fragment {
+        static final int IDLE=0, CHECKING=1, CURRENT=2, AVAILABLE=3, DOWNLOADING=4, DOWNLOADED=5, FAILED=6;
+        private final Handler mainHandler = new Handler(Looper.getMainLooper());
+        private final ExecutorService executor = Executors.newSingleThreadExecutor();
+        private volatile MainActivity listener;
+        private volatile int state = IDLE;
+        private volatile boolean busy;
+        private volatile ReleaseUpdater.Release release;
+        private volatile File apk;
+        private volatile String error;
+
+        @Override public void onCreate(Bundle state) {
+            super.onCreate(state);
+            setRetainInstance(true);
+        }
+
+        @Override public void onAttach(Context context) {
+            super.onAttach(context);
+            if (context instanceof MainActivity) listener = (MainActivity) context;
+        }
+
+        @Override public void onDetach() { listener = null; super.onDetach(); }
+
+        @Override public void onDestroy() {
+            executor.shutdownNow();
+            super.onDestroy();
+        }
+
+        void checkForUpdates() {
+            if (busy) return;
+            Context context = getActivity();
+            if (context == null) return;
+            Context app = context.getApplicationContext();
+            release = null; apk = null; error = null; busy = true;
+            setState(CHECKING);
+            executor.execute(() -> {
+                try {
+                    ReleaseUpdater.Release found = new ReleaseUpdater(app).checkForUpdate();
+                    release = found;
+                    busy = false;
+                    setState(found == null ? CURRENT : AVAILABLE);
+                } catch (Exception e) {
+                    error = messageFor(e, false);
+                    busy = false;
+                    setState(FAILED);
+                }
+            });
+        }
+
+        void download() {
+            if (busy || release == null) return;
+            Context context = getActivity();
+            if (context == null) return;
+            Context app = context.getApplicationContext();
+            ReleaseUpdater.Release target = release;
+            busy = true; error = null;
+            setState(DOWNLOADING);
+            executor.execute(() -> {
+                try {
+                    apk = new ReleaseUpdater(app).download(target);
+                    busy = false;
+                    setState(DOWNLOADED);
+                } catch (Exception e) {
+                    error = messageFor(e, true);
+                    busy = false;
+                    setState(FAILED);
+                }
+            });
+        }
+
+        private String messageFor(Exception e, boolean download) {
+            if (e instanceof SecurityException) return "El paquete descargado no superó la verificación.";
+            return download ? "No se pudo descargar la actualización. Comprueba la conexión e inténtalo otra vez."
+                    : "No se pudo consultar GitHub Releases. Comprueba la conexión e inténtalo otra vez.";
+        }
+
+        private void setState(int newState) {
+            state = newState;
+            ReleaseUpdater.Release currentRelease = release;
+            File currentApk = apk;
+            String currentError = error;
+            mainHandler.post(() -> {
+                MainActivity current = listener;
+                if (current != null && state == newState) current.onUpdateState(newState,currentRelease,currentApk,currentError);
+            });
+        }
+
+        void dispatchPending() {
+            MainActivity current = listener;
+            if (current != null && state != IDLE)
+                current.onUpdateState(state,release,apk,error);
+        }
+
+        void clearIfState(int expected) {
+            if (state == expected && !busy) clearStatus();
+        }
+
+        void clearStatus() {
+            if (busy) return;
+            state=IDLE; release=null; apk=null; error=null;
+        }
     }
 
     private void base(){
