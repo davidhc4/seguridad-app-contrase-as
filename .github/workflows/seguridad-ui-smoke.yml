@@ -139,8 +139,8 @@ jobs:
               time.sleep(1)
 
           def screenshot(name):
-              adb('shell','screencap','-p','/sdcard/'+name+'.png')
-              subprocess.check_call(['adb','pull','/sdcard/'+name+'.png',os.path.join(outdir,name+'.png')],stdout=subprocess.DEVNULL)
+              raw=subprocess.check_output(['adb','exec-out','screencap','-p'])
+              with open(os.path.join(outdir,name+'.png'),'wb') as f: f.write(raw)
           def secure_flag():
               output=adb('shell','dumpsys','window','windows')
               windows=re.split(r'(?=Window #\d+ Window\{)',output)
