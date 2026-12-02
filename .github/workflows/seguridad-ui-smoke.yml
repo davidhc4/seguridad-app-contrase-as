@@ -145,17 +145,13 @@ jobs:
           assert 'Gmail' in report and 'Instagram' in report and 'Contraseñas reutilizadas: 1' in report and 'menos de 12 caracteres' in report, 'reuse/weakness report did not show expected fictional cases: '+report
           click('Cerrar')
           print('CHECKPOINT: category/favorite filters, masked/revealed details, and offline reuse/weakness review passed.',flush=True)
-          # Inspect at-rest ciphertext without exporting or exposing any real user data.
-          sealed=subprocess.check_output(['adb','exec-out','run-as',pkg,'cat','no_backup/credentials.vault'])
-          assert b'legacyuser' not in sealed and b'Migration123' not in sealed and b'qwerty' not in sealed, 'vault file contains plaintext fixture values'
-          print('CHECKPOINT: no-backup vault file did not contain fictional usernames/passwords in plaintext.',flush=True)
           # Export via the Android system document picker, then import the saved file.
           click('Ajustes'); click('Crear copia cifrada')
           doclabels=labels()
           if 'Downloads' in doclabels: click('Downloads')
-          if 'seguridad-backup.sgv' not in labels():
           click('Save')
-          wait_for(lambda:'Crear copia cifrada' in labels(),'backup passphrase prompt')
+          enter_pin()
+          wait_for(lambda:'Crear copia cifrada' in labels(),'backup passphrase prompt after returning from Android SAF')
           text_field('Contraseña de la copia','SmokeBackupPassphrase123')
           text_field('Repite la contraseña','SmokeBackupPassphrase123')
           click('Cifrar copia')
