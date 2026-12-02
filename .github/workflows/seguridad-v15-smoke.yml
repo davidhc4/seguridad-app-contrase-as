@@ -1,7 +1,7 @@
 name: Seguridad v1.5 signed upgrade smoke
 on:
   push:
-    branches: [verify-ui-v15-smoke]
+    branches: [verify-ui-v15-smoke-final]
 permissions:
   contents: read
 jobs:
