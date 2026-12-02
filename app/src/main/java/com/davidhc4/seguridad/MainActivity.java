@@ -6,6 +6,9 @@ import android.app.Fragment;
 import android.animation.ValueAnimator;
 import android.app.ProgressDialog;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
@@ -16,6 +19,7 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +31,11 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
+import java.text.DateFormat;
+import java.util.Date;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +48,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String UPDATE_FRAGMENT_TAG = "release_update_worker";
     private static final int INSTALL_SETTINGS_REQUEST = 7702;
+    private static final int BACKUP_EXPORT_REQUEST = 7801;
+    private static final int BACKUP_IMPORT_REQUEST = 7802;
     private static final int SCREEN_NO_LOCK=0, SCREEN_LOCKED=1, SCREEN_TABS=2;
     private static final int TAB_VAULT=0, TAB_SETTINGS=1;
     private ThemePalette palette;
@@ -65,6 +76,11 @@ public class MainActivity extends Activity {
     private View navVaultItem, navSettingsItem;
     private boolean promptAttemptedThisForeground;
     private TextView entryCount;
+    private Uri pendingBackupUri;
+    private int pendingBackupOperation;
+    private LinearLayout filterChips;
+    private String selectedCategory = "";
+    private boolean favoritesOnly;
 
     @Override public void onCreate(Bundle state) {
         palette = ThemePalette.load(this);
@@ -144,6 +160,15 @@ public class MainActivity extends Activity {
                 pendingInstallPath = null;
                 if (updateFragment != null) updateFragment.clearStatus();
                 Toast.makeText(this, "No se concedió permiso para solicitar la instalación.", Toast.LENGTH_LONG).show();
+            }
+        }
+        if (req == BACKUP_EXPORT_REQUEST || req == BACKUP_IMPORT_REQUEST) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                pendingBackupOperation = req == BACKUP_EXPORT_REQUEST ? BACKUP_EXPORT_REQUEST : BACKUP_IMPORT_REQUEST;
+                pendingBackupUri = data.getData();
+                if (unlocked) resumePendingBackup();
+            } else {
+                clearPendingBackup();
             }
         }
     }
@@ -347,7 +372,11 @@ public class MainActivity extends Activity {
                 unlocked=true;lockOnResume=false;selectedTab=TAB_VAULT;
                 showVault();
                 if(updateFragment!=null&&!installerLaunched)updateFragment.dispatchPending();
-            } else {unlocked=false;showLocked();}
+                resumePendingBackup();
+            } else {
+                clearPendingBackup();
+                unlocked=false;showLocked();
+            }
         });
     }
 
@@ -385,9 +414,24 @@ public class MainActivity extends Activity {
         addSpace(content,dp(14));
         searchBar();
         addSpace(content,dp(12));
-        View generate=wideAction("key","Generar una contraseña",this::generatePassword);
-        content.addView(generate,new LinearLayout.LayoutParams(-1,dp(54)));
-        addSpace(content,dp(14));
+        LinearLayout tools = row();
+        tools.setGravity(Gravity.CENTER_VERTICAL);
+        View generate = wideAction("key", "Generar", this::generatePassword);
+        tools.addView(generate, new LinearLayout.LayoutParams(0, dp(50), 1));
+        View review = wideAction("shield", "Revisión", this::reviewPasswords);
+        LinearLayout.LayoutParams reviewParams = new LinearLayout.LayoutParams(0, dp(50), 1);
+        reviewParams.leftMargin = dp(8);
+        tools.addView(review, reviewParams);
+        content.addView(tools, new LinearLayout.LayoutParams(-1, -2));
+        addSpace(content, dp(14));
+        HorizontalScrollView filters = new HorizontalScrollView(this);
+        filters.setHorizontalScrollBarEnabled(false);
+        filters.setFillViewport(false);
+        filterChips = row();
+        filterChips.setGravity(Gravity.CENTER_VERTICAL);
+        filters.addView(filterChips, new HorizontalScrollView.LayoutParams(-2, dp(42)));
+        content.addView(filters, new LinearLayout.LayoutParams(-1, dp(44)));
+        addSpace(content,dp(10));
         list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);content.addView(list);
         populate();
         return scroll;
@@ -403,6 +447,8 @@ public class MainActivity extends Activity {
             }
             @Override public void onEnableAutofill(){enableAutofill();}
             @Override public void onCheckUpdates(){checkForUpdates();}
+            @Override public void onCreateBackupRequested(){launchBackupPicker(true);}
+            @Override public void onRestoreBackupRequested(){launchBackupPicker(false);}
             @Override public void onScreenshotPreferenceRequested(boolean allow){requestScreenshotPreference(allow);}
         }).create();
     }
@@ -464,37 +510,157 @@ public class MainActivity extends Activity {
     }
 
     private void populate() {
-        if(list==null || vault==null) return;
-        list.removeAllViews(); List<Vault.Entry> entries;
-        try { entries=vault.list(); if(entryCount!=null){int count=entries.size();entryCount.setText(count+(count==1?" elemento guardado":" elementos guardados"));} }
-        catch(Exception e){ addText(list,"No se pudieron cargar las claves.",15,palette.muted,false,Gravity.CENTER); return; }
-        int shown=0; String q=query.toLowerCase(Locale.ROOT).trim();
-        for(Vault.Entry entry:entries) {
-            if(!q.isEmpty() && !(entry.label.toLowerCase(Locale.ROOT).contains(q)||entry.username.toLowerCase(Locale.ROOT).contains(q))) continue;
-            shown++; LinearLayout card=card();
-            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2); cp.bottomMargin=dp(10); list.addView(card,cp);
-            LinearLayout head=row(); head.setGravity(Gravity.CENTER_VERTICAL);
-            View mark=initialBadge(entry.label);head.addView(mark,new LinearLayout.LayoutParams(dp(44),dp(44)));
-            LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);
-            addText(info,entry.label,16,palette.text,true,Gravity.START);
-            addText(info,entry.username.isEmpty()?"Sin usuario":entry.username,13,palette.muted,false,Gravity.START);
-            LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,-2,1);ip.leftMargin=dp(12);head.addView(info,ip);
-            View more=iconButton("more","Más opciones para "+entry.label);more.setOnClickListener(v->entryMenu(entry));head.addView(more);card.addView(head);
-            View divider=new View(this);divider.setBackgroundColor(palette.border);LinearLayout.LayoutParams dp=new LinearLayout.LayoutParams(-1,dp(1));dp.topMargin=dp(14);dp.bottomMargin=dp(10);card.addView(divider,dp);
-            TextView secret=label("",14,palette.text,false);secret.setVisibility(View.GONE);secret.setPadding(dp(4),dp(4),dp(4),dp(10));card.addView(secret);
-            ActionControl reveal=wideAction("eye","Mostrar contraseña",null);card.addView(reveal,new LinearLayout.LayoutParams(-1,dp(42)));
-            final boolean[] visible = {false};
-            reveal.setOnClickListener(v -> { visible[0] = !visible[0];secret.setText(visible[0]?entry.password:"");secret.setVisibility(visible[0]?View.VISIBLE:View.GONE);reveal.actionLabel.setText(visible[0]?"Ocultar contraseña":"Mostrar contraseña");reveal.setContentDescription(visible[0]?"Ocultar contraseña":"Mostrar contraseña"); });
+        if (list == null || vault == null) return;
+        list.removeAllViews();
+        List<Vault.Entry> entries;
+        try {
+            entries = vault.list();
+            if (entryCount != null) entryCount.setText(entries.size() +
+                    (entries.size() == 1 ? " elemento guardado" : " elementos guardados"));
+        } catch (Exception e) {
+            addText(list, "No se pudieron cargar las claves.", 15, palette.muted, false, Gravity.CENTER);
+            return;
         }
-        if(shown==0) addEmptyState(q.isEmpty());
+        rebuildFilters(entries);
+        int shown = 0;
+        String q = query.toLowerCase(Locale.ROOT).trim();
+        for (Vault.Entry entry : entries) {
+            if (favoritesOnly && !entry.favorite) continue;
+            if (!selectedCategory.isEmpty() && !selectedCategory.equals(entry.category)) continue;
+            if (!q.isEmpty() && !(entry.label.toLowerCase(Locale.ROOT).contains(q)
+                    || entry.username.toLowerCase(Locale.ROOT).contains(q)
+                    || safeHost(entry.origin).toLowerCase(Locale.ROOT).contains(q))) continue;
+            shown++;
+            LinearLayout item = card();
+            item.setPadding(dp(14), dp(14), dp(14), dp(12));
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setContentDescription(entry.label + ", " + (entry.username.isEmpty() ? "sin usuario" : entry.username));
+            item.setOnClickListener(v -> showEntryDetail(entry));
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+            cp.bottomMargin = dp(10);
+            list.addView(item, cp);
+            LinearLayout head = row();
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            String iconName = entry.icon == null || entry.icon.isEmpty() ? "globe" : entry.icon;
+            FrameLayout mark = new FrameLayout(this);
+            mark.setBackground(round(palette.accentSoft, dp(16), palette.accentSoft));
+            ImageView brandIcon = new ImageView(this);
+            brandIcon.setImageDrawable(BrandCatalog.iconFor(this, entry.origin, iconName, palette.accent));
+            brandIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            mark.addView(brandIcon, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+            head.addView(mark, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            addText(info, entry.label, 16, palette.text, true, Gravity.START);
+            String secondary = entry.username.isEmpty() ? safeHost(entry.origin) : entry.username;
+            addText(info, secondary.isEmpty() ? "Sin usuario" : secondary, 13, palette.muted, false, Gravity.START);
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, -2, 1);
+            ip.leftMargin = dp(11);
+            head.addView(info, ip);
+            View favorite = iconButton(entry.favorite ? "star_filled" : "star", entry.favorite ? "Quitar de favoritos" : "Añadir a favoritos");
+            favorite.setOnClickListener(v -> toggleFavorite(entry));
+            head.addView(favorite);
+            View more = iconButton("more", "Más opciones para " + entry.label);
+            more.setOnClickListener(v -> entryMenu(entry));
+            head.addView(more);
+            item.addView(head);
+            LinearLayout tags = row();
+            tags.setGravity(Gravity.CENTER_VERTICAL);
+            if (entry.category != null && !entry.category.isEmpty()) addPill(tags, displayCategory(entry.category));
+            String host = safeHost(entry.origin);
+            if (!host.isEmpty()) addPill(tags, host);
+            if (tags.getChildCount() > 0) {
+                LinearLayout.LayoutParams tagsParams = new LinearLayout.LayoutParams(-1, -2);
+                tagsParams.topMargin = dp(8);
+                item.addView(tags, tagsParams);
+            }
+            LinearLayout footer = row();
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            TextView changed = label(changedText(entry.passwordChangedAt), 12, palette.muted, false);
+            footer.addView(changed, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView open = label("Ver detalles  ›", 13, palette.accent, true);
+            footer.addView(open);
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-1, -2);
+            fp.topMargin = dp(10);
+            item.addView(footer, fp);
+        }
+        if (shown == 0) addEmptyState(entries.isEmpty());
+    }
+
+    private void rebuildFilters(List<Vault.Entry> entries) {
+        if (filterChips == null) return;
+        filterChips.removeAllViews();
+        addFilterChip("Todos", "", false);
+        addFilterChip("Favoritos", "@favorites", true);
+        LinkedHashSet<String> categories = new LinkedHashSet<>();
+        for (Vault.Entry e : entries) if (e.category != null && !e.category.trim().isEmpty()) categories.add(e.category);
+        if (!selectedCategory.isEmpty() && !selectedCategory.equals("@favorites") && !categories.contains(selectedCategory)) selectedCategory = "";
+        for (String category : categories) addFilterChip(category, category, false);
+    }
+
+    private void addFilterChip(String title, String value, boolean favoriteFilter) {
+        boolean selected = favoriteFilter ? favoritesOnly : (!favoriteFilter && !value.equals("@favorites") && selectedCategory.equals(value));
+        if (value.isEmpty()) selected = !favoritesOnly && selectedCategory.isEmpty();
+        TextView chip = label(title, 13, selected ? palette.accent : palette.muted, selected);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(14), 0, dp(14), 0);
+        chip.setMinHeight(dp(36));
+        chip.setBackground(round(selected ? palette.accentSoft : palette.surface, dp(18), selected ? palette.accentSoft : palette.border));
+        chip.setSelected(selected);
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setContentDescription(title + (selected ? ", seleccionado" : ", filtro"));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(36));
+        p.rightMargin = dp(8);
+        filterChips.addView(chip, p);
+        chip.setOnClickListener(v -> {
+            favoritesOnly = value.equals("@favorites");
+            selectedCategory = value.startsWith("@") || value.isEmpty() ? "" : value;
+            populate();
+        });
+    }
+
+    private void addPill(LinearLayout row, String text) {
+        TextView pill = label(text, 11, palette.muted, false);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(9), dp(3), dp(9), dp(3));
+        pill.setBackground(round(palette.raised, dp(12), palette.border));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.rightMargin = dp(6);
+        row.addView(pill, p);
+    }
+
+    private void toggleFavorite(Vault.Entry e) {
+        if (!unlocked) return;
+        try {
+            Vault.Entry updated = vault.toggleFavorite(e.id);
+            if (updated == null) Toast.makeText(this, "La clave ya no está disponible.", Toast.LENGTH_SHORT).show();
+            populate();
+        } catch (Exception ex) { Toast.makeText(this, "No se pudo actualizar el favorito.", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private String safeHost(String origin) {
+        if (origin == null || origin.isEmpty()) return "";
+        try {
+            Uri uri = Uri.parse(origin);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) return "";
+            return uri.getHost();
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private String changedText(long timestamp) {
+        if (timestamp <= 0) return "Fecha de cambio no disponible";
+        return "Actualizada " + DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(timestamp));
     }
 
     private void entryMenu(Vault.Entry e) {
         if (!unlocked) return;
-        String[] options={"Editar","Eliminar"};
+        String[] options={"Ver detalles","Editar","Eliminar"};
         AlertDialog menu=new AlertDialog.Builder(palette.dialogContext(this)).setTitle(e.label).setItems(options,(d,w)->{
             if (!unlocked) return;
-            if(w==0) editEntry(e);
+            if (w == 0) showEntryDetail(e);
+            else if (w == 1) editEntry(e);
             else {
                 AlertDialog confirm=new AlertDialog.Builder(palette.dialogContext(this)).setTitle("¿Eliminar esta clave?")
                     .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(x,y)->{
@@ -507,30 +673,223 @@ public class MainActivity extends Activity {
         trackDialog(menu);menu.show();
     }
 
+    private void showEntryDetail(Vault.Entry entry) {
+        if (!unlocked) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(8), dp(22), dp(8));
+        addText(panel, entry.label, 21, palette.text, true, Gravity.START);
+        String host = safeHost(entry.origin);
+        if (!host.isEmpty()) addText(panel, host, 14, palette.muted, false, Gravity.START);
+        addSpace(panel, dp(8));
+        addText(panel, "Usuario", 12, palette.muted, true, Gravity.START);
+        addText(panel, entry.username.isEmpty() ? "Sin usuario" : entry.username, 16, palette.text, false, Gravity.START);
+        addSpace(panel, dp(8));
+        addText(panel, "Contraseña", 12, palette.muted, true, Gravity.START);
+        TextView secret = label("••••••••••••", 16, palette.text, true);
+        secret.setTextIsSelectable(false);
+        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        panel.addView(secret);
+        addSpace(panel, dp(8));
+        addText(panel, changedText(entry.passwordChangedAt), 12, palette.muted, false, Gravity.START);
+        if (entry.category != null && !entry.category.isEmpty()) addText(panel, "Categoría · " + displayCategory(entry.category), 13, palette.muted, false, Gravity.START);
+        addText(panel, entry.favorite ? "En Favoritos" : "No está en Favoritos", 13, palette.muted, false, Gravity.START);
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Detalles de la clave").setView(panel)
+                .setNegativeButton("Cerrar", null).setNeutralButton("Copiar", null).setPositiveButton("Editar", null).create();
+        dialog.setOnShowListener(v -> {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            secret.setOnClickListener(view -> {
+                boolean visible = secret.getTag() != null && Boolean.TRUE.equals(secret.getTag());
+                secret.setTag(!visible);
+                secret.setText(visible ? "••••••••••••" : entry.password);
+                secret.setContentDescription(visible ? "Contraseña oculta" : "Contraseña visible");
+            });
+            secret.setClickable(true);
+            secret.setFocusable(true);
+            secret.setContentDescription("Contraseña oculta. Toca para mostrar.");
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copySensitive(entry.password));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> { dialog.dismiss(); editEntry(entry); });
+        });
+        secretDialogs.add(dialog);
+        trackDialog(dialog);
+        dialog.setOnDismissListener(d -> { secret.setText("••••••••••••"); secret.setTag(false); secretDialogs.remove(dialog); activeDialogs.remove(dialog); });
+        dialog.show();
+    }
+
+    private void copySensitive(String value) {
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            ClipData clip = ClipData.newPlainText("Contraseña", value);
+            if (Build.VERSION.SDK_INT >= 33) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            clipboard.setPrimaryClip(clip);
+            Toast.makeText(this, "Contraseña copiada.", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) { Toast.makeText(this, "No se pudo copiar la contraseña.", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void reviewPasswords() {
+        if (!unlocked) return;
+        List<Vault.Entry> entries;
+        try { entries = vault.list(); }
+        catch (Exception e) { Toast.makeText(this, "No se pudo revisar la bóveda.", Toast.LENGTH_SHORT).show(); return; }
+        Map<String, List<String>> reuse = new HashMap<>();
+        List<String> weak = new ArrayList<>();
+        for (Vault.Entry e : entries) {
+            reuse.computeIfAbsent(e.password, k -> new ArrayList<>()).add(e.label);
+            List<String> reasons = weaknessReasons(e.password);
+            if (!reasons.isEmpty()) weak.add("• " + e.label + ": " + String.join(", ", reasons));
+        }
+        List<String> repeated = new ArrayList<>();
+        for (List<String> names : reuse.values()) if (names.size() > 1) repeated.add("• " + String.join(", ", names));
+        StringBuilder report = new StringBuilder();
+        report.append("Contraseñas reutilizadas: ").append(repeated.size());
+        if (!repeated.isEmpty()) { report.append("\n").append(String.join("\n", repeated)); }
+        report.append("\n\nClaves que conviene reforzar: ").append(weak.size());
+        if (!weak.isEmpty()) report.append("\n").append(String.join("\n", weak));
+        if (entries.isEmpty()) report.append("\n\nAñade claves para iniciar una revisión.");
+        ScrollView scroll = new ScrollView(this);
+        TextView body = label(report.toString(), 14, palette.text, false);
+        body.setPadding(dp(22), dp(6), dp(22), dp(14));
+        scroll.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Revisión local de contraseñas")
+                .setMessage("El análisis se ejecuta en este dispositivo y no envía datos.")
+                .setView(scroll).setPositiveButton("Cerrar", null).create();
+        trackDialog(dialog);
+        dialog.setOnShowListener(v -> { if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); });
+        dialog.show();
+    }
+
+    private List<String> weaknessReasons(String password) {
+        List<String> reasons = new ArrayList<>();
+        if (password.length() < 12) reasons.add("menos de 12 caracteres");
+        boolean lower = false, upper = false, digit = false, symbol = false, same = true;
+        for (int i = 0; i < password.length(); i++) {
+            char c = password.charAt(i);
+            lower |= Character.isLowerCase(c); upper |= Character.isUpperCase(c);
+            digit |= Character.isDigit(c); symbol |= !Character.isLetterOrDigit(c);
+            if (i > 0 && c != password.charAt(i - 1)) same = false;
+        }
+        int classes = (lower ? 1 : 0) + (upper ? 1 : 0) + (digit ? 1 : 0) + (symbol ? 1 : 0);
+        if (classes < 3) reasons.add("poca variedad de caracteres");
+        String normalized = password.toLowerCase(Locale.ROOT);
+        for (String pattern : new String[]{"password", "qwerty", "1234", "admin", "welcome"}) {
+            if (normalized.contains(pattern)) { reasons.add("incluye una secuencia común"); break; }
+        }
+        if (same && password.length() > 0) reasons.add("repite el mismo carácter");
+        return reasons;
+    }
+
     private void editEntry(Vault.Entry original) { editEntry(original, null); }
 
     private void editEntry(Vault.Entry original, String generatedPassword) {
-        LinearLayout form=new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(22),dp(8),dp(22),0);
-        EditText title=field("Nombre (por ejemplo, Correo)",original==null?"":original.label,false);
-        EditText user=field("Usuario o correo",original==null?"":original.username,false);
-        EditText pass=field("Contraseña",generatedPassword != null ? generatedPassword : original==null?"":original.password,true);
-        form.addView(title); form.addView(user); form.addView(pass);
-        AlertDialog dialog=new AlertDialog.Builder(palette.dialogContext(this)).setTitle(original==null?"Nueva clave":"Editar clave").setView(form)
-                .setNegativeButton("Cancelar",null).setPositiveButton("Guardar",null).create();
-        dialog.setOnShowListener(x->{
-            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (!unlocked) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText title = field("Nombre (por ejemplo, Correo)", original == null ? "" : original.label, false);
+        EditText user = field("Usuario o correo", original == null ? "" : original.username, false);
+        EditText pass = field("Contraseña", generatedPassword != null ? generatedPassword : original == null ? "" : original.password, true);
+        TextView categoryLabel = label("Categoría", 13, palette.muted, true);
+        categoryLabel.setPadding(0, dp(4), 0, dp(2));
+        Spinner category = new Spinner(this);
+        String[] categories = {"Sin categoría", "Correo", "Redes sociales", "Cuenta", "Trabajo", "Compras", "Personal"};
+        String[] categoryKeys = {"", "email", "social", "account", "work", "shopping", "personal"};
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, categories);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        category.setAdapter(adapter);
+        String initialCategory = original == null ? "" : original.category;
+        int selectedCategoryIndex = 0;
+        for (int i = 0; i < categoryKeys.length; i++) if (categoryKeys[i].equalsIgnoreCase(initialCategory)) selectedCategoryIndex = i;
+        category.setSelection(selectedCategoryIndex);
+        CheckBox favorite = new CheckBox(this);
+        favorite.setText("Guardar en Favoritos");
+        favorite.setTextColor(palette.text);
+        favorite.setChecked(original != null && original.favorite);
+        View chooseBrand = wideAction("globe", "Elegir servicio", null);
+        chooseBrand.setOnClickListener(v -> openBrandCatalog(title, category, original));
+        form.addView(title);
+        form.addView(user);
+        form.addView(pass);
+        form.addView(chooseBrand, new LinearLayout.LayoutParams(-1, dp(48)));
+        form.addView(categoryLabel);
+        form.addView(category, new LinearLayout.LayoutParams(-1, dp(48)));
+        if (original == null) form.addView(favorite);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this)).setTitle(original == null ? "Nueva clave" : "Editar clave").setView(scroll)
+                .setNegativeButton("Cancelar", null).setPositiveButton("Guardar", null).create();
+        dialog.setOnShowListener(x -> {
+            if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             form.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-            sensitiveFields.add(pass); secretDialogs.add(dialog);
-            dialog.getButton(-1).setOnClickListener(v->{
-            if(title.getText().toString().trim().isEmpty() || pass.getText().length()==0){title.setError("Indica un nombre");return;}
-            if (!unlocked) return;
-            Vault.Entry entry=original==null?new Vault.Entry(null,title.getText().toString().trim(),"",user.getText().toString(),pass.getText().toString()):new Vault.Entry(original.id,title.getText().toString().trim(),original.origin,user.getText().toString(),pass.getText().toString());
-            try {vault.save(entry);dialog.dismiss();populate();}catch(Exception e){Toast.makeText(this,"No se pudo guardar la clave",Toast.LENGTH_SHORT).show();}
+            sensitiveFields.add(pass);
+            secretDialogs.add(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (title.getText().toString().trim().isEmpty() || pass.getText().length() == 0) { title.setError("Indica un nombre"); return; }
+                if (!unlocked) return;
+                String cat = categoryKeys[category.getSelectedItemPosition()];
+                String icon = original == null ? "" : original.icon;
+                if (pendingIcon != null) { icon = pendingIcon; pendingIcon = null; }
+                String origin = original == null ? "" : original.origin;
+                Vault.Entry entry = new Vault.Entry(original == null ? null : original.id,
+                        title.getText().toString().trim(), origin, user.getText().toString(), pass.getText().toString(),
+                        icon, cat, original == null ? favorite.isChecked() : original.favorite,
+                        original == null ? 0L : original.passwordChangedAt);
+                try {
+                    if (original == null) vault.save(entry);
+                    else vault.saveEdited(entry, original.password);
+                    dialog.dismiss(); populate();
+                } catch (IllegalStateException stale) {
+                    Toast.makeText(this, "La clave cambió mientras la editabas. Ábrela de nuevo.", Toast.LENGTH_LONG).show();
+                } catch (Exception e) { Toast.makeText(this, "No se pudo guardar la clave", Toast.LENGTH_SHORT).show(); }
             });
         });
-        dialog.setOnDismissListener(d -> { pass.setText(""); sensitiveFields.remove(pass); secretDialogs.remove(dialog); activeDialogs.remove(dialog); });
+        dialog.setOnDismissListener(d -> { pass.setText(""); sensitiveFields.remove(pass); secretDialogs.remove(dialog); activeDialogs.remove(dialog); pendingIcon = null; });
         activeDialogs.add(dialog);
         dialog.show();
+    }
+
+    private String pendingIcon;
+
+    private void openBrandCatalog(EditText title, Spinner category, Vault.Entry original) {
+        if (!unlocked) return;
+        AlertDialog picker = CatalogPicker.show(this, item -> {
+            if (!unlocked || isFinishing()) return;
+            title.setText(item.name);
+            pendingIcon = item.iconKey;
+            for (int i = 0; i < category.getCount(); i++) {
+                if (categoriesMatch(category.getItemAtPosition(i).toString(), item.category)) { category.setSelection(i); break; }
+            }
+        });
+        trackDialog(picker);
+    }
+
+    private boolean categoriesMatch(String editorCategory, String catalogCategory) {
+        if (catalogCategory == null) return false;
+        String normalized = catalogCategory.toLowerCase(Locale.ROOT);
+        return (normalized.equals("social") && editorCategory.equals("Redes sociales"))
+                || (normalized.equals("email") && editorCategory.equals("Correo"))
+                || (normalized.equals("account") && editorCategory.equals("Cuenta"))
+                || (normalized.equals("work") && editorCategory.equals("Trabajo"))
+                || (normalized.equals("shopping") && editorCategory.equals("Compras"))
+                || (normalized.equals("personal") && editorCategory.equals("Personal"));
+    }
+
+    private String displayCategory(String category) {
+        if (category == null) return "";
+        switch (category.toLowerCase(Locale.ROOT)) {
+            case "email": return "Correo";
+            case "social": return "Redes sociales";
+            case "account": return "Cuenta";
+            case "work": return "Trabajo";
+            case "shopping": return "Compras";
+            case "personal": return "Personal";
+            default: return category;
+        }
     }
 
     private void generatePassword() {
@@ -543,6 +902,138 @@ public class MainActivity extends Activity {
         generator.setOnDismissListener(d->{generated.setText("");sensitiveFields.remove(generated);secretDialogs.remove(generator);activeDialogs.remove(generator);});
         activeDialogs.add(generator);
         generator.show();
+    }
+
+    private void launchBackupPicker(boolean export) {
+        if (!unlocked || screen != SCREEN_TABS) return;
+        try {
+            Intent intent;
+            if (export) {
+                intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/octet-stream");
+                intent.putExtra(Intent.EXTRA_TITLE, "seguridad-backup.sgv");
+                startActivityForResult(intent, BACKUP_EXPORT_REQUEST);
+            } else {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, BACKUP_IMPORT_REQUEST);
+            }
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No hay una aplicación de archivos disponible.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void clearPendingBackup() {
+        pendingBackupUri = null;
+        pendingBackupOperation = 0;
+    }
+
+    private void resumePendingBackup() {
+        if (!unlocked || isFinishing() || pendingBackupUri == null || pendingBackupOperation == 0) return;
+        if (screen == SCREEN_TABS) selectTab(TAB_SETTINGS, false);
+        Uri uri = pendingBackupUri;
+        int operation = pendingBackupOperation;
+        clearPendingBackup();
+        showBackupPassphrase(uri, operation);
+    }
+
+    private void showBackupPassphrase(Uri uri, int operation) {
+        boolean exporting = operation == BACKUP_EXPORT_REQUEST;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(6), dp(22), dp(4));
+        addText(form, (exporting ? "Crea una contraseña para cifrar la copia." : "Introduce la contraseña usada al crear la copia.")
+                + " Usa entre " + BackupCodec.MIN_PASSPHRASE_LENGTH + " y " + BackupCodec.MAX_PASSPHRASE_LENGTH + " caracteres.", 14, palette.muted, false, Gravity.START);
+        EditText passphrase = field("Contraseña de la copia", "", true);
+        EditText confirmation = field("Repite la contraseña", "", true);
+        form.addView(passphrase);
+        if (exporting) form.addView(confirmation);
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this))
+                .setTitle(exporting ? "Crear copia cifrada" : "Restaurar copia")
+                .setView(form).setNegativeButton("Cancelar", null).setPositiveButton(exporting ? "Cifrar copia" : "Abrir copia", null).create();
+        dialog.setOnShowListener(v -> {
+            if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            form.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            sensitiveFields.add(passphrase);
+            if (exporting) sensitiveFields.add(confirmation);
+            secretDialogs.add(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                int secretLength = passphrase.length();
+                if (secretLength < BackupCodec.MIN_PASSPHRASE_LENGTH || secretLength > BackupCodec.MAX_PASSPHRASE_LENGTH) {
+                    passphrase.setError("Usa entre " + BackupCodec.MIN_PASSPHRASE_LENGTH + " y " + BackupCodec.MAX_PASSPHRASE_LENGTH + " caracteres"); return;
+                }
+                if (exporting && !sameText(passphrase, confirmation)) { confirmation.setError("Las contraseñas no coinciden"); return; }
+                if (!unlocked) return;
+                char[] secret = new char[secretLength];
+                passphrase.getText().getChars(0, secretLength, secret, 0);
+                passphrase.setText(""); confirmation.setText("");
+                dialog.dismiss();
+                BackupController controller = new BackupController(this, vault);
+                if (exporting) {
+                    controller.export(uri, secret, new BackupController.Callback<Void>() {
+                        @Override public void onSuccess(Void result) { if (unlocked) Toast.makeText(MainActivity.this, "Copia cifrada creada.", Toast.LENGTH_LONG).show(); }
+                        @Override public void onError(String error) { if (unlocked) showBackupError(error == null ? "No se pudo crear la copia." : error); }
+                    });
+                } else {
+                    controller.readImport(uri, secret, new BackupController.Callback<BackupController.ImportPreview>() {
+                        @Override public void onSuccess(BackupController.ImportPreview preview) { if (unlocked) showRestorePreview(controller, preview); else controller.discardImport(preview); }
+                        @Override public void onError(String error) { if (unlocked) showBackupError(error == null ? "No se pudo abrir la copia." : error); }
+                    });
+                }
+            });
+        });
+        dialog.setOnDismissListener(d -> {
+            passphrase.setText(""); confirmation.setText("");
+            sensitiveFields.remove(passphrase); sensitiveFields.remove(confirmation); secretDialogs.remove(dialog); activeDialogs.remove(dialog);
+        });
+        activeDialogs.add(dialog);
+        dialog.show();
+    }
+
+    private boolean sameText(EditText first, EditText second) {
+        if (first.length() != second.length()) return false;
+        for (int i = 0; i < first.length(); i++) {
+            if (first.getText().charAt(i) != second.getText().charAt(i)) return false;
+        }
+        return true;
+    }
+
+    private void showRestorePreview(BackupController controller, BackupController.ImportPreview preview) {
+        if (!unlocked || screen != SCREEN_TABS) { controller.discardImport(preview); return; }
+        String detail = "Nuevas claves: " + preview.additions + "\nYa existentes: " + preview.duplicates + "\nConflictos: " + preview.conflicts
+                + "\n\nLas claves importadas se combinarán con la bóveda actual.";
+        final boolean[] confirmed = {false};
+        AlertDialog dialog = new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Revisar restauración")
+                .setMessage(detail).setNegativeButton("Cancelar", null)
+                .setPositiveButton("Combinar claves", (d, w) -> {
+                    if (!unlocked) return;
+                    confirmed[0] = true;
+                    controller.applyImport(preview, new BackupController.Callback<Vault.RestorePreview>() {
+                        @Override public void onSuccess(Vault.RestorePreview result) {
+                            if (unlocked) { populate(); showBackupResult(result); }
+                        }
+                        @Override public void onError(String error) { if (unlocked) showBackupError(error == null ? "No se pudo restaurar la copia." : error); }
+                    });
+                }).create();
+        trackDialog(dialog);
+        dialog.setOnDismissListener(d -> {
+            activeDialogs.remove(dialog);
+            if (!confirmed[0]) controller.discardImport(preview);
+        });
+        dialog.setOnShowListener(v -> { if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); });
+        dialog.show();
+    }
+
+    private void showBackupResult(Vault.RestorePreview result) {
+        new AlertDialog.Builder(palette.dialogContext(this)).setTitle("Restauración completa")
+                .setMessage("Añadidas: " + result.additions + "\nOmitidas: " + result.duplicates + "\nConflictos: " + result.conflicts)
+                .setPositiveButton("Cerrar", null).show();
+    }
+
+    private void showBackupError(String message) {
+        new AlertDialog.Builder(palette.dialogContext(this)).setMessage(message).setPositiveButton("Cerrar", null).show();
     }
 
     private void enableAutofill() {
@@ -826,6 +1317,28 @@ public class MainActivity extends Activity {
                 case "eye":{Path eye=new Path();eye.moveTo(2,12);eye.cubicTo(6,5,18,5,22,12);eye.cubicTo(18,19,6,19,2,12);canvas.drawPath(eye,paint);canvas.drawCircle(12,12,3,paint);break;}
                 case "settings":canvas.drawCircle(12,12,3,paint);canvas.drawCircle(12,12,8,paint);canvas.drawLine(12,1,12,4,paint);canvas.drawLine(12,20,12,23,paint);canvas.drawLine(1,12,4,12,paint);canvas.drawLine(20,12,23,12,paint);break;
                 case "more":paint.setStyle(Paint.Style.FILL);canvas.drawCircle(5,12,1.5f,paint);canvas.drawCircle(12,12,1.5f,paint);canvas.drawCircle(19,12,1.5f,paint);paint.setStyle(Paint.Style.STROKE);break;
+                case "star":
+                case "star_filled": {
+                    Path star = new Path();
+                    for (int i = 0; i < 10; i++) {
+                        double angle = Math.PI * i / 5.0 - Math.PI / 2;
+                        float radius = i % 2 == 0 ? 9f : 4.2f;
+                        float px = 12 + (float)Math.cos(angle) * radius;
+                        float py = 12 + (float)Math.sin(angle) * radius;
+                        if (i == 0) star.moveTo(px, py); else star.lineTo(px, py);
+                    }
+                    star.close();
+                    if (name.equals("star_filled")) { paint.setStyle(Paint.Style.FILL); canvas.drawPath(star, paint); paint.setStyle(Paint.Style.STROKE); }
+                    else canvas.drawPath(star, paint);
+                    break;
+                }
+                case "globe":
+                case "gmail": case "outlook": case "yahoo_mail": case "proton_mail": case "email":
+                    canvas.drawCircle(12, 12, 9, paint); canvas.drawOval(7, 3, 17, 21, paint); canvas.drawLine(3, 12, 21, 12, paint); break;
+                case "instagram": case "tiktok": case "facebook": case "discord": case "social":
+                    canvas.drawRoundRect(3, 3, 21, 21, 5, 5, paint); canvas.drawCircle(12, 12, 4, paint); canvas.drawCircle(17, 7, 1, paint); break;
+                case "microsoft": case "apple": case "account":
+                    canvas.drawCircle(12, 8, 4, paint); canvas.drawArc(4, 12, 20, 24, 180, 180, false, paint); break;
                 default:canvas.drawCircle(12,12,8,paint);
             }
             canvas.restore();

@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 import android.view.animation.PathInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.SeekBar;
 
 /** Two retained pages with a horizontal drag gesture that leaves vertical scrolling to each page. */
@@ -260,7 +261,7 @@ public final class HorizontalSwipeHost extends FrameLayout {
 
     private View findHorizontalInput(View view, float x, float y) {
         if (view.getVisibility() != VISIBLE || x < 0 || y < 0 || x >= view.getWidth() || y >= view.getHeight()) return null;
-        if (view instanceof EditText || view instanceof SeekBar) return view;
+        if (view instanceof EditText || view instanceof SeekBar || view instanceof HorizontalScrollView) return view;
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = group.getChildCount() - 1; i >= 0; i--) {

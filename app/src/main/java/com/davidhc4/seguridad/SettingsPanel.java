@@ -20,6 +20,8 @@ public final class SettingsPanel {
         void onEnableAutofill();
         void onCheckUpdates();
         void onScreenshotPreferenceRequested(boolean allow);
+        void onCreateBackupRequested();
+        void onRestoreBackupRequested();
     }
 
     private final Context context;
@@ -89,6 +91,19 @@ public final class SettingsPanel {
         LinearLayout updates = actionCard("Buscar actualizaciones", "Versión instalada · " + versionName, "↻");
         updates.setOnClickListener(v -> listener.onCheckUpdates());
         content.addView(updates);
+        addSpace(content, 22);
+
+        addSectionTitle(content, "Copias de seguridad",
+                "Protege la copia con una contraseña de 12 a 128 caracteres. Al importar, revisa el resultado antes de combinar.");
+        LinearLayout createBackup = actionCard("Crear copia cifrada", "Elige una contraseña que puedas recordar.", "⇧");
+        createBackup.setContentDescription("Crear copia de seguridad cifrada");
+        createBackup.setOnClickListener(v -> listener.onCreateBackupRequested());
+        content.addView(createBackup);
+        addSpace(content, 10);
+        LinearLayout restoreBackup = actionCard("Importar copia", "Las claves duplicadas y conflictos se omiten.", "⇩");
+        restoreBackup.setContentDescription("Importar copia de seguridad cifrada");
+        restoreBackup.setOnClickListener(v -> listener.onRestoreBackupRequested());
+        content.addView(restoreBackup);
         addSpace(content, 22);
 
         addSectionTitle(content, "Acerca de", "");

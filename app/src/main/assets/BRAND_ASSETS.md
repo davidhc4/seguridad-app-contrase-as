@@ -1,0 +1,18 @@
+# Brand catalog artwork
+
+The catalog ships only the rasterized icon files listed below. Each source page currently marks the artwork **Public domain** on Wikimedia Commons. That copyright status is the Commons file listing, not a statement that the names or marks are free of trademark rights. The marks are included only to help users identify the selected service; their respective owners retain all trademark rights. Seguridad is independent and is not endorsed by these services. The generic vector glyphs in `res/drawable/brand_generic_*.xml` are original Seguridad artwork and are used when no matching catalog asset is selected or a verified installed icon is unavailable.
+
+| Catalog item | Bundled file | Wikimedia Commons source | File author/source | Listed status | Brand guidance |
+| --- | --- | --- | --- | --- | --- |
+| Gmail | `drawable-nodpi/gmail.png` | [Gmail icon (2026).svg](https://commons.wikimedia.org/wiki/File:Gmail_icon_(2026).svg) | Google | Public domain | [Google Brand Resource Center](https://about.google/brand-resource-center/) |
+| Outlook | `drawable-nodpi/outlook.png` | [Microsoft Outlook logo (2024–2025).svg](https://commons.wikimedia.org/wiki/File:Microsoft_Outlook_logo_(2024%E2%80%932025).svg) | Microsoft | Public domain | [Microsoft trademarks](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) |
+| Yahoo Mail | `drawable-nodpi/yahoo_mail.png` | [Yahoo! Mail icon (2013–2019).png](https://commons.wikimedia.org/wiki/File:Yahoo!_Mail_icon_(2013-2019).png) | Yahoo! Mail | Public domain | [Yahoo trademarks](https://www.yahooinc.com/trademarks/) |
+| Proton Mail | `drawable-nodpi/proton_mail.png` | [ProtonMail icon.svg](https://commons.wikimedia.org/wiki/File:ProtonMail_icon.svg) | Proton Mail | Public domain | [Proton brand](https://proton.me/brand) |
+| Instagram | `drawable-nodpi/instagram.png` | [Instagram logo 2022.svg](https://commons.wikimedia.org/wiki/File:Instagram_logo_2022.svg) | Instagram / Meta | Public domain | [Instagram brand resources](https://about.meta.com/brand/resources/instagram) |
+| TikTok | `drawable-nodpi/tiktok.png` | [TikTok Logo.svg](https://commons.wikimedia.org/wiki/File:TikTok_Logo.svg) | ByteDance | Public domain | [TikTok trademarks](https://www.tiktok.com/about/legal/trademarks) |
+| Facebook | `drawable-nodpi/facebook.png` | [Facebook f logo (2019).svg](https://commons.wikimedia.org/wiki/File:Facebook_f_logo_(2019).svg) | Facebook, Inc. | Public domain | [Facebook logo guidelines](https://about.meta.com/brand/resources/facebook/logo) |
+| Discord | `drawable-nodpi/discord.png` | [Discord logo simplified.svg](https://commons.wikimedia.org/wiki/File:Discord_logo_simplified.svg) | User `魔琴` (Commons) | Public domain | [Discord branding](https://discord.com/branding) |
+| Microsoft | `drawable-nodpi/microsoft.png` | [Microsoft icon.svg](https://commons.wikimedia.org/wiki/File:Microsoft_icon.svg) | Microsoft artwork; Commons derivative by Ariesk47 | Public domain | [Microsoft trademarks](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) |
+| Apple | `drawable-nodpi/apple.png` | [Apple logo black.svg](https://commons.wikimedia.org/wiki/File:Apple_logo_black.svg) | Rob Janoff | Public domain | [Apple third-party guidelines](https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html) |
+
+Assets were downloaded as Wikimedia-generated 330px PNG thumbnails, so the source SVG/PNG files were not modified for the app. Recheck the Commons file pages and the respective owners' current brand guidelines before changing or replacing artwork; trademarks can impose conditions independent of copyright.
