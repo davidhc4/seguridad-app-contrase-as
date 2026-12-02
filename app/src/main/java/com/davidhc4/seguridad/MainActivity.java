@@ -522,14 +522,21 @@ public class MainActivity extends Activity {
             return;
         }
         rebuildFilters(entries);
+        ArrayList<Vault.Entry> orderedEntries = new ArrayList<>(entries);
+        orderedEntries.sort((first, second) -> Boolean.compare(second.favorite, first.favorite));
         int shown = 0;
         String q = query.toLowerCase(Locale.ROOT).trim();
-        for (Vault.Entry entry : entries) {
+        for (Vault.Entry entry : orderedEntries) {
             if (favoritesOnly && !entry.favorite) continue;
             if (!selectedCategory.isEmpty() && !selectedCategory.equals(entry.category)) continue;
+            BrandCatalog.Item service = entry.icon == null || entry.icon.isEmpty()
+                    ? null : BrandCatalog.byId(entry.icon);
+            if (service == null) service = BrandCatalog.matchOrigin(this, entry.origin);
+            String serviceName = service == null ? "" : service.name.toLowerCase(Locale.ROOT);
             if (!q.isEmpty() && !(entry.label.toLowerCase(Locale.ROOT).contains(q)
                     || entry.username.toLowerCase(Locale.ROOT).contains(q)
-                    || safeHost(entry.origin).toLowerCase(Locale.ROOT).contains(q))) continue;
+                    || safeHost(entry.origin).toLowerCase(Locale.ROOT).contains(q)
+                    || serviceName.contains(q))) continue;
             shown++;
             LinearLayout item = card();
             item.setPadding(dp(14), dp(14), dp(14), dp(12));
@@ -596,7 +603,7 @@ public class MainActivity extends Activity {
         LinkedHashSet<String> categories = new LinkedHashSet<>();
         for (Vault.Entry e : entries) if (e.category != null && !e.category.trim().isEmpty()) categories.add(e.category);
         if (!selectedCategory.isEmpty() && !selectedCategory.equals("@favorites") && !categories.contains(selectedCategory)) selectedCategory = "";
-        for (String category : categories) addFilterChip(category, category, false);
+        for (String category : categories) addFilterChip(displayCategory(category), category, false);
     }
 
     private void addFilterChip(String title, String value, boolean favoriteFilter) {
@@ -859,7 +866,7 @@ public class MainActivity extends Activity {
         if (!unlocked) return;
         AlertDialog picker = CatalogPicker.show(this, item -> {
             if (!unlocked || isFinishing()) return;
-            title.setText(item.name);
+            if (title.getText().toString().trim().isEmpty()) title.setText(item.name);
             pendingIcon = item.iconKey;
             for (int i = 0; i < category.getCount(); i++) {
                 if (categoriesMatch(category.getItemAtPosition(i).toString(), item.category)) { category.setSelection(i); break; }
