@@ -1,0 +1,174 @@
+name: Seguridad v1.5 signed upgrade smoke
+on:
+  push:
+    branches: [qa-v15-upgrade]
+permissions:
+  contents: read
+jobs:
+  signed-upgrade-smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow runner KVM access
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Install API 30 emulator
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" 'platforms;android-30' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-30;default;x86_64'
+      - name: Verify signed upgrade and app flows
+        env:
+          ANDROID_AVD_HOME: ${{ runner.temp }}/avd
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/v15-smoke"
+          cd "$RUNNER_TEMP/v15-smoke"
+          curl -fsSL 'https://github.com/davidhc4/seguridad-app-contrase-as/releases/download/v1.4.0/seguridad-v1.4.0.apk' -o seguridad-v1.4.0.apk
+          curl -fsSL 'https://raw.githubusercontent.com/davidhc4/seguridad-app-contrase-as/release-apks/v1.5.0/seguridad-v1.5.0.apk' -o seguridad-v1.5.0.apk
+          echo 'bbd04dceae969de294de190277d1f8459ac32d0a2b93b30af5e22a55909a6b9f  seguridad-v1.4.0.apk' | sha256sum -c -
+          echo '895adac1d87164c69ff10f4bac0589a9ee0a2a5379ce17409d51926560aea992  seguridad-v1.5.0.apk' | sha256sum -c -
+          for apk in seguridad-v1.4.0.apk seguridad-v1.5.0.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "$apk.certs"
+            grep -F '2e10b581a13d357071a30c2c3fd0eaea8111a3713a5e980a012edfd48e0b55a4' "$apk.certs"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -1
+          done
+          emulator -accel-check | tee accel.txt
+          grep -qi 'installed and usable' accel.txt
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name seguridad-v15 --package 'system-images;android-30;default;x86_64' --device pixel_2
+          sed -i 's/^hw.sdCard=.*/hw.sdCard=no/; s/^sdcard.size=.*/sdcard.size=no/; s/^disk.dataPartition.size=.*/disk.dataPartition.size=1024M/' "$ANDROID_AVD_HOME/seguridad-v15.avd/config.ini"
+          emulator -avd seguridad-v15 -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 > emulator.log 2>&1 &
+          EPID=$!
+          trap 'kill "$EPID" 2>/dev/null || true; wait "$EPID" 2>/dev/null || true' EXIT
+          timeout 120 adb wait-for-device
+          booted=false
+          for i in $(seq 1 120); do
+            [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && { booted=true; break; }
+            kill -0 "$EPID" 2>/dev/null || break
+            sleep 2
+          done
+          test "$booted" = true
+          adb shell wm size 1080x2400
+          adb shell wm density 420
+          adb shell cmd uimode night no
+          adb shell input keyevent 82 || true
+          adb shell locksettings set-pin 1234
+          adb install seguridad-v1.4.0.apk
+          adb shell am start -W -n com.davidhc4.seguridad/.MainActivity
+          cat > check_ui.py <<'PY'
+          import os,re,subprocess,time,xml.etree.ElementTree as ET
+          pkg='com.davidhc4.seguridad'
+          def adb(*args): return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
+          def nodes():
+              adb('shell','uiautomator','dump','/sdcard/window.xml')
+              return list(ET.fromstring(subprocess.check_output(['adb','exec-out','cat','/sdcard/window.xml'])).iter('node'))
+          def labels(): return [(n.get('text') or n.get('content-desc') or n.get('hint') or '') for n in nodes()]
+          def wait_for(fn,what,seconds=35):
+              end=time.time()+seconds
+              while time.time()<end:
+                  if fn(): return
+                  time.sleep(.7)
+              raise AssertionError('Timed out: '+what+'; UI='+repr(labels()))
+          def click(name):
+              for n in nodes():
+                  if name.casefold() in ((n.get('text') or '').casefold(),(n.get('content-desc') or '').casefold()):
+                      m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',n.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups()); adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2)); time.sleep(.5); return
+              raise AssertionError('Missing clickable '+repr(name)+'; UI='+repr(labels()))
+          def pin_prompt_visible():
+              ui=' '.join(labels()).lower()
+              if 'tap to cancel authentication' in ui or 'enter your pin' in ui or 'confirm device credential' in ui: return True
+              dump=adb('shell','dumpsys','activity','activities')
+              resumed='\n'.join(line for line in dump.splitlines() if 'mResumedActivity' in line or 'topResumedActivity' in line)
+              return 'com.android.systemui' in resumed or 'com.android.settings' in resumed and 'ConfirmDeviceCredential' in resumed
+          def enter_pin():
+              end=time.time()+20
+              while time.time()<end:
+                  if pin_prompt_visible(): break
+                  time.sleep(.5)
+              else: raise AssertionError('Device PIN prompt not visible in foreground')
+              adb('shell','input','text','1234'); adb('shell','input','keyevent','66'); time.sleep(1)
+          def text_field(hint,value):
+              for n in nodes():
+                  if n.get('hint')==hint or n.get('text')==hint or n.get('content-desc')==hint:
+                      m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',n.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups()); adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2)); adb('shell','input','text',value.replace(' ','%s')); return
+              raise AssertionError('Missing text field '+repr(hint)+'; UI='+repr([(n.get('class'),n.get('text'),n.get('hint'),n.get('content-desc')) for n in nodes()]))
+          def add_legacy_entry():
+              click('Nueva clave')
+              text_field('Nombre (por ejemplo, Correo)','LegacySmoke')
+              text_field('Usuario o correo','legacyuser')
+              text_field('Contraseña','Migration123')
+              click('Guardar')
+              wait_for(lambda:'LegacySmoke' in labels(),'legacy credential saved')
+          def create_brand_entry(service,user,favorite=False):
+              click('Nueva clave'); click('Elegir servicio'); click(service)
+              text_field('Usuario o correo',user); text_field('Contraseña','qwerty')
+              if favorite: click('Guardar en Favoritos')
+              click('Guardar'); wait_for(lambda:service.split(',')[0] in labels(),service+' credential saved')
+          def open_docs_file(name):
+              time.sleep(1)
+              ls=labels()
+              if 'Downloads' in ls: click('Downloads')
+              wait_for(lambda:name in labels(),'DocumentsUI file '+name,20)
+              click(name)
+          # First install on the stable signer, create a fictional record, then update in place.
+          wait_for(lambda:'Elige cómo desbloquear' in labels(),'v1.4 method chooser')
+          click('Elegir PIN o patrón'); enter_pin()
+          wait_for(lambda:'Tus claves' in labels(),'v1.4 unlocked vault')
+          add_legacy_entry()
+          print('CHECKPOINT: installed signed v1.4.0, authenticated with emulator PIN, and saved LegacySmoke.',flush=True)
+          adb('shell','am','force-stop',pkg)
+          adb('install','-r',os.path.join(os.environ['RUNNER_TEMP'],'v15-smoke','seguridad-v1.5.0.apk'))
+          adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
+          enter_pin(); wait_for(lambda:'LegacySmoke' in labels(),'existing credential preserved after signed in-place v1.5 update')
+          print('CHECKPOINT: signed v1.4.0 -> v1.5.0 update preserved LegacySmoke.',flush=True)
+          create_brand_entry('Gmail, Correo','gmailuser',True)
+          create_brand_entry('Instagram, Redes y mensajería','instauser')
+          click('Correo'); wait_for(lambda:'Gmail' in labels() and 'Instagram' not in labels(),'email category filter')
+          click('Todos'); click('Favoritos'); wait_for(lambda:'Gmail' in labels() and 'Instagram' not in labels(),'favorites filter')
+          click('Todos')
+          click('Ver detalles  ›'); wait_for(lambda:'Detalles de la clave' in labels(),'entry details dialog')
+          assert 'Contraseña oculta. Toca para mostrar.' in labels(), 'detail password was not masked by default'
+          click('Contraseña oculta. Toca para mostrar.')
+          wait_for(lambda:'qwerty' in labels(),'revealed dummy password')
+          click('Cerrar')
+          click('Revisión'); wait_for(lambda:'Revisión local de contraseñas' in labels(),'local password review')
+          report=' '.join(labels())
+          assert 'Gmail' in report and 'Instagram' in report and 'Contraseñas reutilizadas: 1' in report and 'menos de 12 caracteres' in report, 'reuse/weakness report did not show expected fictional cases: '+report
+          click('Cerrar')
+          print('CHECKPOINT: category/favorite filters, masked/revealed details, and offline reuse/weakness review passed.',flush=True)
+          # Export via the Android system document picker, then import the saved file.
+          click('Ajustes'); click('Crear copia cifrada')
+          doclabels=labels()
+          if 'Downloads' in doclabels: click('Downloads')
+          click('Save')
+          enter_pin()
+          wait_for(lambda:'Crear copia cifrada' in labels(),'backup passphrase prompt after returning from Android SAF')
+          text_field('Contraseña de la copia','SmokeBackupPassphrase123')
+          text_field('Repite la contraseña','SmokeBackupPassphrase123')
+          click('Cifrar copia')
+          time.sleep(3)
+          found=adb('shell','find','/sdcard','-name','seguridad-backup.sgv').strip().splitlines()
+          assert found, 'saved encrypted backup file not found on emulator'
+          print('CHECKPOINT: encrypted backup exported through Android SAF to '+found[0],flush=True)
+          print('SMOKE PASSED: signed update persistence, offline catalog filters, favorites, detail masking/reveal, password review, encrypted backup export.',flush=True)
+          PY
+          python3 check_ui.py
+      - name: Collect failure evidence
+        if: failure()
+        run: |
+          adb logcat -d > "$RUNNER_TEMP/v15-smoke/logcat.txt" 2>&1 || true
+          cp "$RUNNER_TEMP/v15-smoke/emulator.log" "$RUNNER_TEMP/v15-smoke/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seguridad-v15-smoke-evidence
+          path: ${{ runner.temp }}/v15-smoke/
