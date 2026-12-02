@@ -59,6 +59,8 @@ Para la versión publicada `1.3.0`, un build limpio de release y `lintRelease` c
 
 La [prueba de interfaz de `v1.2.0` en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46701792845) comprobó el acceso a Ajustes, el distintivo y la versión en Acerca de, y que cada tema se conserva al volver a abrir la app. La prueba usó una imagen AOSP y cubrió los ajustes de apariencia.
 
+La [prueba de extremo a extremo de `v1.3.0` en Android 11 (API 30)](https://github.com/davidhc4/seguridad-app-contrase-as/actions/runs/46716368336) compiló y verificó el APK de depuración, configuró un PIN de emulador y comprobó que Ajustes permanece oculto hasta desbloquear. También recorrió la elección de PIN, cancelación sin guardar el método ni repetir el diálogo, autenticación correcta con el PIN, preferencia recordada tras reiniciar la app, pestañas y deslizamientos entre Bóveda y Ajustes, y cancelación posterior dejando la bóveda bloqueada. El emulador AOSP no tenía biometría inscrita, por lo que esa ruta y las pruebas de Autocompletar siguen pendientes.
+
 ### Prueba manual de extremo a extremo pendiente
 
 Para aceptar una versión en un dispositivo Android 8.0 o posterior, ejecutar y registrar estos casos con una aplicación de prueba nativa que exponga hints de Autocompletar y con el Chrome preinstalado del dispositivo. El llenado web usa el esquema reportado por Android y solo está disponible desde Android 9 (API 28); la bóveda y Autocompletar nativo admiten Android 8 (API 26):

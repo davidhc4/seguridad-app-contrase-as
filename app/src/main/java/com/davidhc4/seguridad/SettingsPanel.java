@@ -19,18 +19,24 @@ public final class SettingsPanel {
         void onThemeChanged();
         void onEnableAutofill();
         void onCheckUpdates();
+        void onScreenshotPreferenceRequested(boolean allow);
     }
 
     private final Context context;
     private final ThemePalette palette;
     private final Listener listener;
     private int density;
+    private boolean activeDark;
+    private SolarLunarView activeGlyph;
+    private View lightChoice;
+    private View darkChoice;
 
     public SettingsPanel(Context context, ThemePalette palette, Listener listener) {
         this.context = context;
         this.palette = palette;
         this.listener = listener;
         this.density = context.getResources().getDisplayMetrics().densityDpi;
+        this.activeDark = palette.isDark();
     }
 
     public View create() {
@@ -51,13 +57,26 @@ public final class SettingsPanel {
         options.setPadding(dp(4), dp(4), dp(4), dp(4));
         options.setBackground(drawable(palette.raised, palette.border, 28));
         options.setElevation(dp(2));
-        options.addView(themeOption("☀︎", "Claro", false), new LinearLayout.LayoutParams(dp(108), dp(44)));
-        options.addView(themeOption("◐︎", "Oscuro", true), new LinearLayout.LayoutParams(dp(108), dp(44)));
+        lightChoice = themeOption("Claro", false);
+        darkChoice = themeOption("Oscuro", true);
+        options.addView(lightChoice, new LinearLayout.LayoutParams(dp(108), dp(44)));
+        options.addView(darkChoice, new LinearLayout.LayoutParams(dp(108), dp(44)));
         LinearLayout optionsOuter = new LinearLayout(context);
         optionsOuter.setGravity(Gravity.CENTER);
         optionsOuter.addView(options, new LinearLayout.LayoutParams(-2, dp(52)));
         content.addView(optionsOuter);
         addSpace(content, 24);
+
+        addSectionTitle(content, "Privacidad", "Controla si Android puede capturar la pantalla de Seguridad.");
+        boolean screenshotsAllowed = ScreenshotPolicy.isAllowed(context);
+        LinearLayout screenshots = actionCard("Capturas de pantalla",
+                screenshotsAllowed
+                        ? "Permitidas mientras la bóveda está desbloqueada."
+                        : "Bloqueadas. Toca para revisar y permitir.",
+                screenshotsAllowed ? "✓" : "›");
+        screenshots.setOnClickListener(v -> listener.onScreenshotPreferenceRequested(!screenshotsAllowed));
+        content.addView(screenshots);
+        addSpace(content, 22);
 
         addSectionTitle(content, "Autorrelleno", "Guarda inicios de sesión desde las aplicaciones y sitios compatibles.");
         LinearLayout autofill = actionCard("Activar Autorrelleno", "Elige Seguridad en los ajustes de Android.", "›");
@@ -93,8 +112,8 @@ public final class SettingsPanel {
         return scroll;
     }
 
-    private View themeOption(String symbol, String label, boolean dark) {
-        boolean selected = palette.isDark() == dark;
+    private View themeOption(String label, boolean dark) {
+        boolean selected = activeDark == dark;
         LinearLayout option = new LinearLayout(context);
         option.setGravity(Gravity.CENTER);
         option.setOrientation(LinearLayout.HORIZONTAL);
@@ -104,19 +123,43 @@ public final class SettingsPanel {
         option.setFocusable(true);
         option.setSelected(selected);
         option.setContentDescription("Modo " + label + (selected ? ", seleccionado" : ""));
-        TextView icon = text(symbol, 18, selected ? palette.accent : palette.muted, true);
-        option.addView(icon);
+        SolarLunarView glyph = new SolarLunarView(context, palette.isDark(), palette.accent);
+        option.addView(glyph, new LinearLayout.LayoutParams(dp(22), dp(22)));
         TextView title = text(label, 14, selected ? palette.text : palette.muted, true);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
         p.leftMargin = dp(7);
         option.addView(title, p);
         option.setOnClickListener(v -> {
-            boolean changed = palette.isDark() != dark;
+            boolean changed = activeDark != dark;
             palette.setDark(dark);
             if (!changed) return;
-            listener.onThemeChanged();
+            if (activeGlyph != null && activeGlyph != glyph) {
+                float progress = activeGlyph.visualProgress();
+                int color = activeGlyph.visualColor();
+                activeGlyph.cancelAnimation();
+                glyph.setVisualState(progress, color);
+            }
+            activeDark = dark;
+            activeGlyph = glyph;
+            ThemePalette target = ThemePalette.load(context);
+            updateChoice(lightChoice, false, target);
+            updateChoice(darkChoice, true, target);
+            glyph.animateTo(dark, target.accent, () -> {
+                if (activeGlyph == glyph) activeGlyph = null;
+                listener.onThemeChanged();
+            });
         });
         return option;
+    }
+
+    private void updateChoice(View choice, boolean dark, ThemePalette current) {
+        boolean selected = activeDark == dark;
+        choice.setSelected(selected);
+        choice.setContentDescription("Modo " + (dark ? "Oscuro" : "Claro") + (selected ? ", seleccionado" : ""));
+        choice.setBackground(drawable(selected ? current.accentSoft : Color.TRANSPARENT,
+                selected ? current.accent : Color.TRANSPARENT, 22));
+        LinearLayout row = (LinearLayout) choice;
+        ((TextView) row.getChildAt(1)).setTextColor(selected ? current.text : current.muted);
     }
 
     private LinearLayout actionCard(String title, String subtitle, String trailing) {

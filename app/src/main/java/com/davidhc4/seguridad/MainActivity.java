@@ -60,10 +60,9 @@ public class MainActivity extends Activity {
     private AlertDialog updateProgress;
     private int screen = SCREEN_LOCKED;
     private int selectedTab = TAB_VAULT;
-    private FrameLayout tabHost;
+    private HorizontalSwipeHost tabHost;
     private View vaultTabView, settingsTabView;
     private View navVaultItem, navSettingsItem;
-    private float swipeDownX, swipeDownY;
     private boolean promptAttemptedThisForeground;
     private TextView entryCount;
 
@@ -72,7 +71,7 @@ public class MainActivity extends Activity {
         palette.applyTheme(this);
         super.onCreate(state);
         palette.applyWindow(this);
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        ScreenshotPolicy.apply(this, false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         deviceAuth = new DeviceAuth(this);
         if (state != null) {
@@ -93,6 +92,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityResumed = true;
+        applyScreenshotPolicy();
         if (updateFragment == null) updateFragment = (UpdateFragment) getFragmentManager().findFragmentByTag(UPDATE_FRAGMENT_TAG);
         if (!DeviceAuth.hasSecureLock(this)) { unlocked = false; showNoLock(); }
         else {
@@ -106,6 +106,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         activityResumed = false;
+        ScreenshotPolicy.apply(this, false);
         super.onPause();
         if(!authInProgress)promptAttemptedThisForeground=false;
         if (unlocked && !authInProgress) {
@@ -155,22 +156,9 @@ public class MainActivity extends Activity {
         super.onBackPressed();
     }
 
-    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
-        if (unlocked && screen == SCREEN_TABS) {
-            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
-                swipeDownX=event.getX();swipeDownY=event.getY();
-            } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
-                float dx=event.getX()-swipeDownX,dy=event.getY()-swipeDownY;
-                if (Math.abs(dx)>dp(96) && Math.abs(dy)<dp(64)) {
-                    int target=dx<0?TAB_SETTINGS:TAB_VAULT;
-                    if(target!=selectedTab) { selectTab(target,true); return true; }
-                }
-            }
-        }
-        return super.dispatchTouchEvent(event);
-    }
 
     private void showNoLock() {
+        ScreenshotPolicy.apply(this, false);
         screen = SCREEN_NO_LOCK;
         base();
         root.addView(contentScroll(),new LinearLayout.LayoutParams(-1,0,1));
@@ -199,7 +187,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout navBar() {
         LinearLayout bar=row();bar.setGravity(Gravity.CENTER);bar.setPadding(dp(6),dp(6),dp(6),dp(6));
-        bar.setBackground(round(palette.surface,dp(32),palette.border));bar.setElevation(dp(4));
+        bar.setBackground(glass(dp(32), palette.surface, palette.border, true));bar.setElevation(dp(8));
         navVaultItem=navItem("key","Bóveda",TAB_VAULT,()->selectTab(TAB_VAULT,true));
         navSettingsItem=navItem("settings","Ajustes",TAB_SETTINGS,()->selectTab(TAB_SETTINGS,true));
         bar.addView(navVaultItem,new LinearLayout.LayoutParams(0,dp(54),1));
@@ -224,7 +212,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout card() {
         LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);view.setPadding(dp(16),dp(16),dp(16),dp(14));
-        view.setBackground(round(palette.surface,dp(22),palette.border));return view;
+        view.setBackground(glass(dp(22), palette.surface, palette.border, false));return view;
     }
 
     private ScrollView contentScroll() {
@@ -291,6 +279,7 @@ public class MainActivity extends Activity {
     }
 
     private void showLocked() {
+        ScreenshotPolicy.apply(this, false);
         screen = SCREEN_LOCKED;
         selectedTab=TAB_VAULT;
         tabHost=null;vaultTabView=null;settingsTabView=null;navVaultItem=null;navSettingsItem=null;
@@ -365,16 +354,21 @@ public class MainActivity extends Activity {
     private void showVault() {
         if (!unlocked) { showLocked(); return; }
         screen = SCREEN_TABS;
+        applyScreenshotPolicy();
         query="";
         base();
-        tabHost=new FrameLayout(this);
-        vaultTabView=buildVaultTab();
-        settingsTabView=buildSettingsPage();
-        tabHost.addView(vaultTabView,new FrameLayout.LayoutParams(-1,-1));
-        tabHost.addView(settingsTabView,new FrameLayout.LayoutParams(-1,-1));
-        root.addView(tabHost,new LinearLayout.LayoutParams(-1,0,1));
+        tabHost = new HorizontalSwipeHost(this);
+        vaultTabView = buildVaultTab();
+        settingsTabView = buildSettingsPage();
+        tabHost.setPages(vaultTabView, settingsTabView, selectedTab, tab -> {
+            selectedTab = tab;
+            updateNavItem(navVaultItem, selectedTab == TAB_VAULT);
+            updateNavItem(navSettingsItem, selectedTab == TAB_SETTINGS);
+        });
+        root.addView(tabHost, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(navBar());
-        selectTab(selectedTab,false);
+        updateNavItem(navVaultItem, selectedTab == TAB_VAULT);
+        updateNavItem(navSettingsItem, selectedTab == TAB_SETTINGS);
     }
 
     private View buildVaultTab() {
@@ -404,31 +398,57 @@ public class MainActivity extends Activity {
             @Override public void onThemeChanged(){
                 palette=ThemePalette.load(MainActivity.this);
                 palette.applyTheme(MainActivity.this);palette.applyWindow(MainActivity.this);
+                if(!unlocked||screen!=SCREEN_TABS||isFinishing())return;
                 int keep=selectedTab;showVault();selectTab(keep,false);
             }
             @Override public void onEnableAutofill(){enableAutofill();}
             @Override public void onCheckUpdates(){checkForUpdates();}
+            @Override public void onScreenshotPreferenceRequested(boolean allow){requestScreenshotPreference(allow);}
         }).create();
     }
 
-    private void selectTab(int tab,boolean animate) {
-        if(!unlocked||screen!=SCREEN_TABS||tabHost==null)return;
-        int oldTab=selectedTab;
-        selectedTab=tab==TAB_SETTINGS?TAB_SETTINGS:TAB_VAULT;
-        View next=selectedTab==TAB_SETTINGS?settingsTabView:vaultTabView;
-        View previous=selectedTab==TAB_SETTINGS?vaultTabView:settingsTabView;
-        if(oldTab==selectedTab&&next.getVisibility()==View.VISIBLE&&previous.getVisibility()==View.GONE){
-            updateNavItem(navVaultItem,selectedTab==TAB_VAULT);updateNavItem(navSettingsItem,selectedTab==TAB_SETTINGS);return;
+    private void applyScreenshotPolicy() {
+        ScreenshotPolicy.apply(this, unlocked && screen == SCREEN_TABS);
+    }
+
+    private void refreshSettingsTab() {
+        if (!unlocked || screen != SCREEN_TABS || tabHost == null) return;
+        settingsTabView = buildSettingsPage();
+        tabHost.replacePage(TAB_SETTINGS, settingsTabView);
+        selectTab(TAB_SETTINGS, false);
+    }
+
+    private void requestScreenshotPreference(boolean allow) {
+        if (!unlocked || screen != SCREEN_TABS) return;
+        if (!allow) {
+            ScreenshotPolicy.setAllowed(this, false);
+            applyScreenshotPolicy();
+            refreshSettingsTab();
+            return;
         }
-        previous.setVisibility(View.GONE);previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        next.setVisibility(View.VISIBLE);next.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        next.setAlpha(1f);next.setTranslationX(0f);
-        if(animate&&oldTab!=selectedTab&&ValueAnimator.areAnimatorsEnabled()){
-            next.setTranslationX((selectedTab>oldTab?1:-1)*dp(28));next.setAlpha(.88f);
-            next.animate().translationX(0).alpha(1f).setDuration(240).start();
-        }
-        updateNavItem(navVaultItem,selectedTab==TAB_VAULT);
-        updateNavItem(navSettingsItem,selectedTab==TAB_SETTINGS);
+        AlertDialog warning = new AlertDialog.Builder(palette.dialogContext(this))
+                .setTitle("Permitir capturas de pantalla")
+                .setMessage("Android podrá guardar todo lo que esté visible en Seguridad, incluidos nombres, usuarios y cualquier contraseña que hayas revelado. Las capturas se vuelven a bloquear cuando la bóveda se bloquea o sales de la aplicación; los diálogos de contraseña siguen protegidos.")
+                .setNegativeButton("Cancelar", (dialog, which) -> refreshSettingsTab())
+                .setPositiveButton("Permitir capturas", (dialog, which) -> {
+                    if (!unlocked || screen != SCREEN_TABS) return;
+                    ScreenshotPolicy.setAllowed(this, true);
+                    applyScreenshotPolicy();
+                    refreshSettingsTab();
+                }).create();
+        warning.setOnShowListener(dialog -> {
+            if (warning.getWindow() != null)
+                warning.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        });
+        warning.setOnCancelListener(dialog -> refreshSettingsTab());
+        activeDialogs.add(warning);
+        warning.setOnDismissListener(dialog -> activeDialogs.remove(warning));
+        warning.show();
+    }
+
+    private void selectTab(int tab, boolean animate) {
+        if (!unlocked || screen != SCREEN_TABS || tabHost == null) return;
+        tabHost.selectTab(tab, animate);
     }
 
     private void updateNavItem(View item,boolean selected) {
@@ -775,6 +795,11 @@ public class MainActivity extends Activity {
     private void addText(LinearLayout p,String s,int size,int color,boolean bold,int gravity){TextView t=label(s,size,color,bold);t.setGravity(gravity);t.setPadding(0,dp(4),0,dp(5));p.addView(t,new LinearLayout.LayoutParams(-1,-2));}
     private TextView label(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     private void addSpace(LinearLayout p,int h){View v=new View(this);p.addView(v,new LinearLayout.LayoutParams(1,h));}
+    private android.graphics.drawable.Drawable glass(int radius, int fill, int outline, boolean elevated) {
+        int shine = Color.argb(palette.isDark() ? 13 : 24, 255, 255, 255);
+        return new LiquidSurfaceDrawable(radius, fill, outline, shine, elevated);
+    }
+
     private GradientDrawable round(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(radius);if(stroke!=color)d.setStroke(dp(1),stroke);return d;}
     private GradientDrawable circle(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setShape(GradientDrawable.OVAL);return d;}
 
