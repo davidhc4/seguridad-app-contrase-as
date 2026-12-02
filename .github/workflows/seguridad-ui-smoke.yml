@@ -89,6 +89,7 @@ jobs:
 
           cat > "$RUNNER_TEMP/ui-smoke/check_ui.py" <<'PY'
           import os, re, subprocess, time, xml.etree.ElementTree as ET
+          from PIL import Image, ImageStat
           pkg='com.davidhc4.seguridad'; outdir=os.path.join(os.environ['RUNNER_TEMP'],'ui-smoke')
           def adb(*args): return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
           def hierarchy():
@@ -140,7 +141,13 @@ jobs:
 
           def screenshot(name):
               raw=subprocess.check_output(['adb','exec-out','screencap','-p'])
-              with open(os.path.join(outdir,name+'.png'),'wb') as f: f.write(raw)
+              path=os.path.join(outdir,name+'.png')
+              with open(path,'wb') as f: f.write(raw)
+              image=Image.open(path).convert('RGB')
+              w,h=image.size
+              center=image.crop((w//4,h//3,3*w//4,2*h//3))
+              mean=sum(ImageStat.Stat(center).mean)/3
+              return mean
           def secure_flag():
               output=adb('shell','dumpsys','window','windows')
               windows=re.split(r'(?=Window #\d+ Window\{)',output)
@@ -152,7 +159,7 @@ jobs:
               return (int(flags.group(1),16) & 0x2000) != 0
 
           wait_for(lambda:has('Bóveda protegida') or has('Elige cómo desbloquear'),'initial locked/chooser screen')
-          screenshot('locked-default')
+          assert screenshot('locked-default') < 4, 'locked default screenshot unexpectedly exposes visible app content'
           assert_absent('Ajustes')
           if has('Elige cómo desbloquear'):
               click('Elegir PIN o patrón')
@@ -179,13 +186,13 @@ jobs:
           click('Ajustes'); wait_for(lambda:has('Apariencia'),'settings tab after authentication')
           assert has('Ajustes')
           assert secure_flag(), 'screenshots must default to blocked while unlocked'
-          screenshot('unlocked-default-blocked')
+          assert screenshot('unlocked-default-blocked') < 4, 'default screenshot unexpectedly exposes app content'
           click('Modo Oscuro'); wait_for(lambda:has('Modo Oscuro, seleccionado'),'dark appearance selected')
           click('Modo Claro'); wait_for(lambda:has('Modo Claro, seleccionado'),'light appearance selected')
           click('Capturas de pantalla'); wait_for(lambda:has('Permitir capturas'),'screenshot consent dialog')
           click('Permitir capturas'); wait_for(lambda:has('Capturas de pantalla'),'screenshot consent closed')
           assert not secure_flag(), 'explicit opt-in must clear FLAG_SECURE while unlocked'
-          screenshot('unlocked-opted-in')
+          assert screenshot('unlocked-opted-in') > 8, 'opted-in unlocked screenshot should show the app UI'
           scroll('left'); wait_for(lambda:has('Tus claves'),'left swipe from settings to vault')
           scroll('right'); wait_for(lambda:has('Apariencia'),'right swipe from vault to settings')
           click('Bóveda'); wait_for(lambda:has('Tus claves'),'vault tab route')
@@ -200,13 +207,14 @@ jobs:
           adb('shell','am','force-stop',pkg); adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
           wait_for(lambda:has('Bóveda protegida') or has('Elige cómo desbloquear'),'locked state after relaunch')
           assert secure_flag(), 'screenshots must be blocked again while locked even after opt-in'
-          screenshot('locked-after-opt-in')
+          assert screenshot('locked-after-opt-in') < 4, 'locked screenshot unexpectedly exposes app content after opt-in'
           cancel_pin(); wait_for(lambda:has('Bóveda protegida'),'locked after canceling remembered PIN prompt')
           time.sleep(4)
           assert not has('Tap to cancel authentication') and not has('Desbloquear Seguridad'), 'remembered PIN prompt remained in the foreground after cancel'
           assert_absent('Ajustes')
           print('v1.4 UI smoke passed: both appearance choices, tabs/swipes, screenshots blocked by default, explicit unlocked opt-in clears FLAG_SECURE, and lock/relaunch re-enables FLAG_SECURE. Biometrics not exercised because AOSP emulator has no enrolled sensor.')
           PY
+          python3 -m pip install --quiet pillow
           python3 "$RUNNER_TEMP/ui-smoke/check_ui.py"
       - name: Collect emulator diagnostics on failure
         if: failure()
